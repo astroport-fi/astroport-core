@@ -1,14 +1,14 @@
 use cosmwasm_schema::serde::Deserialize;
 use cosmwasm_std::{
-    Decimal, Decimal256, Deps, DepsMut, Env, QuerierWrapper, StdError, StdResult, Uint128, Uint256,
-    WasmQuery,
+    Decimal, Decimal256, Deps, DepsMut, Env, QuerierWrapper, StdError, StdResult, Storage, Uint128,
+    Uint256, WasmQuery,
 };
 use itertools::Itertools;
 
 use astroport::asset::{AssetInfo, DecimalAsset};
 
 use crate::error::ContractError;
-use crate::msg::RateProviderParams;
+use crate::msg::{RateProviderInfo, RateProviderParams};
 use crate::state::{Config, RateProvider, RATE_PROVIDERS};
 
 pub const RATE_WINDOW: u64 = 86400;
@@ -56,6 +56,14 @@ impl Rates {
             .map_err(|err| StdError::generic_err(err.to_string()))?;
         Ok(unscaled.try_into()?)
     }
+
+    pub fn unscale_up(&self, info: &AssetInfo, amount: Uint128) -> StdResult<Uint128> {
+        let rate = self.of(info);
+        let unscaled = Uint256::from(amount)
+            .checked_mul_ceil((Decimal256::one().atomics(), rate.atomics()))
+            .map_err(|err| StdError::generic_err(err.to_string()))?;
+        Ok(unscaled.try_into()?)
+    }
 }
 
 pub fn query_rate(querier: &QuerierWrapper, provider: &RateProvider) -> StdResult<Decimal256> {
@@ -73,26 +81,30 @@ pub fn query_rate(querier: &QuerierWrapper, provider: &RateProvider) -> StdResul
         .ok_or_else(|| StdError::generic_err("Rate provider returned no exchange_rate"))
 }
 
-fn checked_rate(
+fn allowances(provider: &RateProvider, now: u64) -> (Decimal256, Decimal256) {
+    let elapsed = now.saturating_sub(provider.updated_at).min(RATE_WINDOW);
+    let refilled = |allowance: Decimal256, limit: Decimal| {
+        let limit = Decimal256::from(limit);
+        (allowance + limit * Decimal256::from_ratio(elapsed, RATE_WINDOW)).min(limit)
+    };
+
+    (
+        refilled(provider.increase_allowance, provider.max_daily_increase),
+        refilled(provider.decrease_allowance, provider.max_daily_decrease),
+    )
+}
+
+fn accept_rate(
     querier: &QuerierWrapper,
     env: &Env,
     info: &AssetInfo,
-    provider: &RateProvider,
-) -> Result<Decimal256, ContractError> {
-    let rate = query_rate(querier, provider)?;
-
-    // The allowance is the daily limit times the days since the checkpoint, and never less
-    // than one day's worth, so a step right after a checkpoint is not rejected.
-    let elapsed = env
-        .block
-        .time
-        .seconds()
-        .saturating_sub(provider.checkpoint_time);
-    let days = Decimal256::from_ratio(elapsed.max(RATE_WINDOW), RATE_WINDOW);
-    let up = Decimal256::from(provider.max_daily_increase) * days;
-    let down = (Decimal256::from(provider.max_daily_decrease) * days).min(Decimal256::one());
-    let upper = provider.checkpoint_rate * (Decimal256::one() + up);
-    let lower = provider.checkpoint_rate * (Decimal256::one() - down);
+    mut provider: RateProvider,
+) -> Result<RateProvider, ContractError> {
+    let rate = query_rate(querier, &provider)?;
+    let now = env.block.time.seconds();
+    let (increase, decrease) = allowances(&provider, now);
+    let upper = provider.last_rate * (Decimal256::one() + increase);
+    let lower = provider.last_rate * (Decimal256::one() - decrease);
 
     if rate < lower || rate > upper {
         return Err(ContractError::RateOutOfBounds {
@@ -103,48 +115,114 @@ fn checked_rate(
         });
     }
 
-    Ok(rate)
+    let moved = rate.abs_diff(provider.last_rate) / provider.last_rate;
+    if rate > provider.last_rate {
+        provider.increase_allowance = increase.saturating_sub(moved);
+        provider.decrease_allowance = decrease;
+    } else {
+        provider.increase_allowance = increase;
+        provider.decrease_allowance = decrease.saturating_sub(moved);
+    }
+    provider.last_rate = rate;
+    provider.updated_at = now;
+
+    Ok(provider)
 }
 
-pub fn load_rates(deps: Deps, env: &Env, config: &Config) -> Result<Rates, ContractError> {
+fn accepted_providers(
+    deps: Deps,
+    env: &Env,
+    config: &Config,
+) -> Result<Vec<(AssetInfo, Option<RateProvider>)>, ContractError> {
     config
         .pair_info
         .asset_infos
         .iter()
         .map(|info| {
-            let rate = match RATE_PROVIDERS.may_load(deps.storage, info.to_string())? {
-                Some(provider) => checked_rate(&deps.querier, env, info, &provider)?,
-                None => Decimal256::one(),
-            };
-            Ok((info.clone(), rate))
+            let provider = RATE_PROVIDERS
+                .may_load(deps.storage, info.to_string())?
+                .map(|provider| accept_rate(&deps.querier, env, info, provider))
+                .transpose()?;
+            Ok((info.clone(), provider))
         })
-        .collect::<Result<Vec<_>, ContractError>>()
-        .map(Rates)
+        .collect()
+}
+
+fn rates_of(providers: &[(AssetInfo, Option<RateProvider>)]) -> Rates {
+    Rates(
+        providers
+            .iter()
+            .map(|(info, provider)| {
+                let rate = provider
+                    .as_ref()
+                    .map(|provider| provider.last_rate)
+                    .unwrap_or(Decimal256::one());
+                (info.clone(), rate)
+            })
+            .collect(),
+    )
+}
+
+pub fn load_rates(deps: Deps, env: &Env, config: &Config) -> Result<Rates, ContractError> {
+    Ok(rates_of(&accepted_providers(deps, env, config)?))
 }
 
 pub fn update_rates(deps: DepsMut, env: &Env, config: &Config) -> Result<Rates, ContractError> {
-    let rates = load_rates(deps.as_ref(), env, config)?;
-    let now = env.block.time.seconds();
+    let providers = accepted_providers(deps.as_ref(), env, config)?;
 
-    for (info, rate) in &rates.0 {
-        if let Some(mut provider) = RATE_PROVIDERS.may_load(deps.storage, info.to_string())? {
-            if now >= provider.checkpoint_time + RATE_WINDOW {
-                provider.checkpoint_rate = *rate;
-                provider.checkpoint_time = now;
-                RATE_PROVIDERS.save(deps.storage, info.to_string(), &provider)?;
-            }
+    for (info, provider) in &providers {
+        if let Some(provider) = provider {
+            RATE_PROVIDERS.save(deps.storage, info.to_string(), provider)?;
         }
     }
 
-    Ok(rates)
+    Ok(rates_of(&providers))
 }
 
-pub fn set_rate_provider(
+pub fn last_rates(storage: &dyn Storage, config: &Config) -> StdResult<Rates> {
+    config
+        .pair_info
+        .asset_infos
+        .iter()
+        .map(|info| {
+            let rate = RATE_PROVIDERS
+                .may_load(storage, info.to_string())?
+                .map(|provider| provider.last_rate)
+                .unwrap_or(Decimal256::one());
+            Ok((info.clone(), rate))
+        })
+        .collect::<StdResult<Vec<_>>>()
+        .map(Rates)
+}
+
+pub fn rate_provider_info(
+    querier: &QuerierWrapper,
+    env: &Env,
+    asset_info: &AssetInfo,
+    provider: RateProvider,
+) -> RateProviderInfo {
+    let (increase_allowance, decrease_allowance) = allowances(&provider, env.block.time.seconds());
+
+    RateProviderInfo {
+        asset_info: asset_info.clone(),
+        rate: query_rate(querier, &provider).ok(),
+        contract: provider.contract,
+        query: provider.query,
+        max_daily_increase: provider.max_daily_increase,
+        max_daily_decrease: provider.max_daily_decrease,
+        last_rate: provider.last_rate,
+        increase_allowance,
+        decrease_allowance,
+        updated_at: provider.updated_at,
+    }
+}
+
+pub fn init_rate_provider(
     deps: DepsMut,
     env: &Env,
     asset_infos: &[AssetInfo],
     params: RateProviderParams,
-) -> Result<Decimal256, ContractError> {
+) -> Result<(), ContractError> {
     if !asset_infos.contains(&params.asset_info) {
         return Err(ContractError::InvalidAsset(params.asset_info.to_string()));
     }
@@ -159,13 +237,15 @@ pub fn set_rate_provider(
         query: params.query,
         max_daily_increase: params.max_daily_increase,
         max_daily_decrease: params.max_daily_decrease,
-        checkpoint_rate: Decimal256::one(),
-        checkpoint_time: env.block.time.seconds(),
+        last_rate: Decimal256::one(),
+        increase_allowance: params.max_daily_increase.into(),
+        decrease_allowance: params.max_daily_decrease.into(),
+        updated_at: env.block.time.seconds(),
     };
-    provider.checkpoint_rate = query_rate(&deps.querier, &provider)?;
+    provider.last_rate = query_rate(&deps.querier, &provider)?;
     RATE_PROVIDERS.save(deps.storage, params.asset_info.to_string(), &provider)?;
 
-    Ok(provider.checkpoint_rate)
+    Ok(())
 }
 
 pub fn check_rate_providers(params: &[RateProviderParams]) -> Result<(), ContractError> {

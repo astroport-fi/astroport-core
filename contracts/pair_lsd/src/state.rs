@@ -44,8 +44,10 @@ pub struct RateProvider {
     pub query: Binary,
     pub max_daily_increase: Decimal,
     pub max_daily_decrease: Decimal,
-    pub checkpoint_rate: Decimal256,
-    pub checkpoint_time: u64,
+    pub last_rate: Decimal256,
+    pub increase_allowance: Decimal256,
+    pub decrease_allowance: Decimal256,
+    pub updated_at: u64,
 }
 
 /// Circular buffer to store trade size observations

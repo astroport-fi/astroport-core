@@ -109,7 +109,7 @@ pub(crate) fn calc_y(
             .checked_div(y.checked_mul(N_COINS)?.checked_add(b)?.checked_sub(d)?)
             .map_err(|e| StdError::generic_err(e.to_string()))?;
         if y.abs_diff(y_prev) <= TOL {
-            return y.to_uint(target_precision);
+            return Ok(y.to_uint(target_precision)? + Uint128::one());
         }
     }
 

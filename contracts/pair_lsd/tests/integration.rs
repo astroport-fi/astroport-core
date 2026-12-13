@@ -6,11 +6,10 @@ use cosmwasm_std::{Addr, Decimal, Decimal256, Uint128};
 use std::str::FromStr;
 
 use astroport_pair_lsd::error::ContractError;
-use astroport_pair_lsd::msg::{LsdPoolUpdateParams, RateProviderParams};
+use astroport_pair_lsd::msg::LsdPoolUpdateParams;
 
 use crate::helper::{
-    AppExtension, Helper, HubQuery, RateSource, Setup, ERIS_ARB_VAULT, ERIS_HUB, PRISM_HUB, STADER,
-    STEAK_HUB,
+    AppExtension, Helper, RateSource, Setup, ERIS_ARB_VAULT, ERIS_HUB, PRISM_HUB, STADER, STEAK_HUB,
 };
 
 mod helper;
@@ -206,6 +205,7 @@ fn rate_increase_reprices_the_pool() {
 fn rate_guard() {
     let mut helper = luna_amp_pool(false);
     let user = Addr::unchecked("user");
+    let rate = |rate: &str| Decimal256::from_str(rate).unwrap();
 
     helper.set_rate(&amp(), ERIS_HUB, "2.55");
 
@@ -234,48 +234,38 @@ fn rate_guard() {
         2_500_000
     );
 
-    helper.app.next_block(3 * 86400);
+    helper.app.next_block(30 * 86400);
     assert!(matches!(
         swap_err(&mut helper, &luna(), UNIT),
         ContractError::RateOutOfBounds { .. }
     ));
 
-    helper.app.next_block(2 * 86400);
+    helper.set_rate(&amp(), ERIS_HUB, "2.5125");
     swap(&mut helper, &user, &luna(), &amp(), UNIT);
     let provider = helper.query_config().rate_providers.remove(0);
-    assert_eq!(
-        provider.checkpoint_rate,
-        Decimal256::from_str("2.55").unwrap()
-    );
-    assert_eq!(provider.rate, Some(Decimal256::from_str("2.55").unwrap()));
+    assert_eq!(provider.last_rate, rate("2.5125"));
+    assert_eq!(provider.rate, Some(rate("2.5125")));
+    assert_eq!(provider.increase_allowance, Decimal256::zero());
+    assert_eq!(provider.decrease_allowance, rate("0.005"));
 
-    helper.set_rate(&amp(), ERIS_HUB, "2.5");
+    helper.set_rate(&amp(), ERIS_HUB, "2.5126");
     assert!(matches!(
         swap_err(&mut helper, &luna(), UNIT),
         ContractError::RateOutOfBounds { .. }
     ));
 
-    let accept = LsdPoolUpdateParams::SetRateProvider(RateProviderParams {
-        asset_info: provider.asset_info.clone(),
-        contract: provider.contract.to_string(),
-        query: provider.query.clone(),
-        max_daily_increase: provider.max_daily_increase,
-        max_daily_decrease: provider.max_daily_decrease,
-    });
+    helper.app.next_block(86400 / 2);
     assert_eq!(
-        helper
-            .update_config(&user, &accept)
-            .unwrap_err()
-            .downcast::<ContractError>()
-            .unwrap(),
-        ContractError::Unauthorized {}
+        helper.query_config().rate_providers[0].increase_allowance,
+        rate("0.0025")
     );
-    helper.update_config(&owner(), &accept).unwrap();
+    helper.set_rate(&amp(), ERIS_HUB, "2.52");
+    assert!(matches!(
+        swap_err(&mut helper, &luna(), UNIT),
+        ContractError::RateOutOfBounds { .. }
+    ));
+    helper.set_rate(&amp(), ERIS_HUB, "2.518");
     swap(&mut helper, &user, &luna(), &amp(), UNIT);
-    assert_eq!(
-        helper.query_config().rate_providers[0].checkpoint_rate,
-        Decimal256::from_str("2.5").unwrap()
-    );
 
     helper.set_rate(&amp(), ERIS_HUB, "0");
     assert!(matches!(
@@ -286,18 +276,57 @@ fn rate_guard() {
 }
 
 #[test]
-fn steps_within_the_daily_limit_pass_on_a_busy_pool() {
+fn a_second_daily_step_needs_a_second_day() {
     let mut helper = luna_amp_pool(false);
     let user = Addr::unchecked("user");
 
-    for rate in ["2.501", "2.502", "2.503", "2.504", "2.505", "2.506"] {
-        helper.app.next_block(6);
-        swap(&mut helper, &user, &luna(), &amp(), UNIT);
+    helper.app.next_block(86400);
+    helper.set_rate(&amp(), ERIS_HUB, "2.5125");
+    swap(&mut helper, &user, &luna(), &amp(), UNIT);
+
+    helper.set_rate(&amp(), ERIS_HUB, "2.525");
+    assert!(matches!(
+        swap_err(&mut helper, &luna(), UNIT),
+        ContractError::RateOutOfBounds { .. }
+    ));
+
+    helper.app.next_block(86400);
+    swap(&mut helper, &user, &luna(), &amp(), UNIT);
+}
+
+#[test]
+fn moving_back_and_forth_spends_the_allowance() {
+    let mut helper = luna_amp_pool(false);
+    let user = Addr::unchecked("user");
+
+    helper.set_rate(&amp(), ERIS_HUB, "2.5125");
+    swap(&mut helper, &user, &luna(), &amp(), UNIT);
+    helper.set_rate(&amp(), ERIS_HUB, "2.5");
+    swap(&mut helper, &user, &luna(), &amp(), UNIT);
+
+    for rate in ["2.5125", "2.4999"] {
+        helper.set_rate(&amp(), ERIS_HUB, rate);
+        assert!(matches!(
+            swap_err(&mut helper, &luna(), UNIT),
+            ContractError::RateOutOfBounds { .. }
+        ));
+    }
+
+    helper.set_rate(&amp(), ERIS_HUB, "2.5");
+    swap(&mut helper, &user, &luna(), &amp(), UNIT);
+}
+
+#[test]
+fn small_steps_add_up_to_the_daily_limit() {
+    let mut helper = luna_amp_pool(false);
+    let user = Addr::unchecked("user");
+
+    for rate in ["2.502", "2.504", "2.506", "2.508", "2.51", "2.512"] {
         helper.set_rate(&amp(), ERIS_HUB, rate);
         swap(&mut helper, &user, &luna(), &amp(), UNIT);
     }
 
-    helper.set_rate(&amp(), ERIS_HUB, "2.513");
+    helper.set_rate(&amp(), ERIS_HUB, "2.514");
     assert!(matches!(
         swap_err(&mut helper, &luna(), UNIT),
         ContractError::RateOutOfBounds { .. }
@@ -376,24 +405,6 @@ fn validates_parameters() {
     let mut setup = luna_amp_setup(false);
     setup.fee_bps = 101;
     assert_eq!(err(setup), ContractError::FeeOutOfBounds {});
-
-    let mut helper = luna_amp_pool(false);
-    let hub = helper.hubs[&amp()].to_string();
-    let foreign = LsdPoolUpdateParams::SetRateProvider(RateProviderParams {
-        asset_info: astroport::asset::native_asset_info("stluna".to_string()),
-        contract: hub,
-        query: cosmwasm_std::to_json_binary(&HubQuery::State {}).unwrap(),
-        max_daily_increase: Decimal::permille(5),
-        max_daily_decrease: Decimal::permille(5),
-    });
-    assert!(matches!(
-        helper
-            .update_config(&owner(), &foreign)
-            .unwrap_err()
-            .downcast()
-            .unwrap(),
-        ContractError::InvalidAsset(_)
-    ));
 }
 
 #[test]
@@ -430,7 +441,7 @@ fn provide_and_withdraw() {
     helper.give_me_money(&one_sided, &user);
     helper.provide_liquidity(&user, &one_sided, None).unwrap();
     let shares = helper.native_balance(&helper.lp_token, &user);
-    assert_within(shares, 999_900_000, 1000 * UNIT);
+    assert_within(shares, 999_700_000, 999_800_000);
 }
 
 #[test]
@@ -449,4 +460,32 @@ fn cumulative_prices_are_in_token_terms() {
 
     assert_within(price(&amp(), &luna()).u128(), 249_990_000, 250_000_000);
     assert_within(price(&luna(), &amp()).u128(), 39_999_000, 40_000_000);
+}
+
+#[test]
+fn cumulative_prices_accrue_at_the_last_accepted_rate() {
+    let mut helper = luna_amp_pool(false);
+    let user = Addr::unchecked("user");
+    helper.app.next_block(100);
+    helper.set_rate(&amp(), ERIS_HUB, "2.51");
+
+    let price = |helper: &Helper| -> u128 {
+        helper
+            .query_prices()
+            .unwrap()
+            .cumulative_prices
+            .iter()
+            .find(|(from, _, _)| from == &helper.assets[&amp()])
+            .unwrap()
+            .2
+            .u128()
+    };
+
+    assert_within(price(&helper), 249_990_000, 250_000_000);
+
+    swap(&mut helper, &user, &luna(), &amp(), UNIT);
+    assert_within(price(&helper), 249_990_000, 250_000_000);
+
+    helper.app.next_block(100);
+    assert_within(price(&helper), 500_980_000, 501_010_000);
 }

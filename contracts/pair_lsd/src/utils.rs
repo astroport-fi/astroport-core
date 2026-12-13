@@ -8,15 +8,17 @@ use cosmwasm_std::{
     Env, QuerierWrapper, StdError, StdResult, Storage, Uint128, Uint64,
 };
 
+use cw_storage_plus::Map;
 use itertools::Itertools;
 
 use astroport::asset::{Asset, AssetInfo, DecimalAsset, MINIMUM_LIQUIDITY_AMOUNT};
 use astroport::cosmwasm_ext::{DecimalToInteger, IntegerToDecimal};
+use astroport::factory::PairConfig;
 use astroport::observation::{
     safe_sma_buffer_not_full, safe_sma_calculation, Observation, PrecommitObservation,
 };
 use astroport::pair::TWAP_PRECISION;
-use astroport::querier::{query_factory_config, query_fee_info, FeeInfo};
+use astroport::querier::{query_factory_config, FeeInfo};
 use astroport_circular_buffer::error::BufferResult;
 use astroport_circular_buffer::BufferManager;
 
@@ -27,24 +29,40 @@ use crate::state::{get_precision, Config, OBSERVATIONS};
 
 pub const MAX_FEE_BPS: u16 = 100;
 
-pub(crate) fn fee_info<C: CustomQuery>(querier: &QuerierWrapper<C>, config: &Config) -> FeeInfo {
-    let total_fee_rate = Decimal::from_ratio(config.fee_bps, 10000u16);
+const FACTORY_PAIR_CONFIGS: Map<String, PairConfig> = Map::new("pair_configs");
 
-    match query_fee_info(
-        querier,
-        &config.factory_addr,
-        config.pair_info.pair_type.clone(),
-    ) {
-        Ok(factory_fee) => FeeInfo {
-            total_fee_rate,
-            ..factory_fee
-        },
-        Err(_) => FeeInfo {
-            fee_address: None,
-            total_fee_rate,
-            maker_fee_rate: Decimal::zero(),
-        },
-    }
+pub(crate) fn fee_info<C: CustomQuery>(
+    querier: &QuerierWrapper<C>,
+    config: &Config,
+) -> StdResult<FeeInfo> {
+    let factory = query_factory_config(querier, &config.factory_addr)?;
+    let maker_fee_bps = FACTORY_PAIR_CONFIGS
+        .query(
+            querier,
+            config.factory_addr.clone(),
+            config.pair_info.pair_type.to_string(),
+        )?
+        .map(|pair_config| pair_config.maker_fee_bps);
+
+    Ok(FeeInfo {
+        fee_address: maker_fee_bps.and(factory.fee_address),
+        total_fee_rate: Decimal::from_ratio(config.fee_bps, 10000u16),
+        maker_fee_rate: Decimal::from_ratio(maker_fee_bps.unwrap_or_default(), 10000u16),
+    })
+}
+
+pub(crate) fn scaled_pools(
+    storage: &dyn Storage,
+    rates: &Rates,
+    pools: &[Asset],
+) -> StdResult<Vec<DecimalAsset>> {
+    pools
+        .iter()
+        .map(|pool| {
+            let precision = get_precision(storage, &pool.info)?;
+            rates.scale(&pool.to_decimal_asset(precision)?)
+        })
+        .collect()
 }
 
 /// Helper function to check if the given asset infos are valid.
@@ -293,7 +311,10 @@ pub(crate) fn compute_swap(
         token_precision,
     )?;
 
-    let return_amount = ask_pool.amount.to_uint(token_precision)? - new_ask_pool;
+    let return_amount = ask_pool
+        .amount
+        .to_uint(token_precision)?
+        .saturating_sub(new_ask_pool);
     let offer_asset_amount = offer_asset.amount.to_uint(token_precision)?;
 
     // We consider swap rate 1:1 in stable swap thus any difference is considered as spread.
@@ -313,7 +334,7 @@ pub fn accumulate_prices(
     env: &Env,
     config: &mut Config,
     rates: &Rates,
-    pools: &[DecimalAsset],
+    pools: &[Asset],
 ) -> Result<bool, ContractError> {
     let block_time = env.block.time.seconds();
     if block_time <= config.block_time_last {
@@ -321,6 +342,7 @@ pub fn accumulate_prices(
     }
 
     let time_elapsed = Uint128::from(block_time - config.block_time_last);
+    let pools = &scaled_pools(storage, rates, pools)?;
 
     if pools.iter().all(|pool| !pool.amount.is_zero()) {
         let immut_config = config.clone();
@@ -497,9 +519,21 @@ pub(crate) fn calculate_shares(
             .collect_vec();
         let init_d = compute_d(amp, &old_balances)?;
 
+        // fee * N / (4 * (N - 1)) with N = 2
+        let imbalance_fee = Decimal256::from_ratio(config.fee_bps, 20000u16);
+        let charged_balances = old_balances
+            .iter()
+            .zip(&new_balances)
+            .map(|(old_balance, new_balance)| {
+                let ideal_balance = dec_checked_multiply_ratio(*old_balance, deposit_d, init_d)?;
+                Ok(*new_balance - new_balance.abs_diff(ideal_balance) * imbalance_fee)
+            })
+            .collect::<StdResult<Vec<_>>>()?;
+        let charged_d = compute_d(amp, &charged_balances)?;
+
         let share = dec_checked_multiply_ratio(
             total_share.to_decimal256(config.greatest_precision)?,
-            deposit_d.saturating_sub(init_d),
+            charged_d.saturating_sub(init_d),
             init_d,
         )?
         .to_uint(config.greatest_precision)?;
