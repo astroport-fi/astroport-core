@@ -46,6 +46,7 @@ pub struct RateSource {
     pub coin: TestCoin,
     pub template: &'static str,
     pub rate: &'static str,
+    pub expected_rate: &'static str,
     pub max_daily_increase: Decimal,
     pub max_daily_decrease: Decimal,
 }
@@ -56,6 +57,7 @@ impl RateSource {
             coin: coin.clone(),
             template,
             rate,
+            expected_rate: rate,
             max_daily_increase: Decimal::permille(5),
             max_daily_decrease: Decimal::permille(5),
         }
@@ -235,6 +237,7 @@ impl Helper {
                 asset_info: assets[&source.coin].clone(),
                 contract: hub.to_string(),
                 query: to_json_binary(&HubQuery::State {}).unwrap(),
+                expected_rate: source.expected_rate.parse().unwrap(),
                 max_daily_increase: source.max_daily_increase,
                 max_daily_decrease: source.max_daily_decrease,
             });
@@ -355,6 +358,17 @@ impl Helper {
                 &[],
             )
             .unwrap();
+    }
+
+    pub fn sync_rates(&mut self) -> AnyResult<AppResponse> {
+        self.app.execute_contract(
+            Addr::unchecked("anyone"),
+            self.pair_addr.clone(),
+            &astroport_pair_lsd::msg::ExecuteMsg::Custom(
+                astroport_pair_lsd::msg::LsdExecuteMsg::SyncRates {},
+            ),
+            &[],
+        )
     }
 
     pub fn update_config(

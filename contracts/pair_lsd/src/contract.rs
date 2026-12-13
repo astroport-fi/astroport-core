@@ -26,7 +26,7 @@ use astroport::pair::{
     MAX_ALLOWED_SLIPPAGE, MAX_FEE_SHARE_BPS, MIN_TRADE_SIZE,
 };
 use astroport::pair::{
-    Cw20HookMsg, ExecuteMsg, PoolResponse, QueryMsg, ReverseSimulationResponse, SimulationResponse,
+    Cw20HookMsg, PoolResponse, QueryMsg, ReverseSimulationResponse, SimulationResponse,
 };
 use astroport::querier::{query_factory_config, query_native_supply};
 use astroport::token_factory::{tf_burn_msg, tf_create_denom_msg, MsgCreateDenomResponse};
@@ -36,10 +36,10 @@ use crate::error::ContractError;
 use crate::math::{
     calc_y, compute_d, AMP_PRECISION, MAX_AMP, MAX_AMP_CHANGE, MIN_AMP_CHANGING_TIME,
 };
-use crate::msg::{LsdPoolConfig, LsdPoolParams, LsdPoolUpdateParams};
+use crate::msg::{ExecuteMsg, LsdExecuteMsg, LsdPoolConfig, LsdPoolParams, LsdPoolUpdateParams};
 use crate::rates::{
     check_rate_providers, init_rate_provider, last_rates, load_rates, rate_provider_info,
-    update_rates,
+    sync_rates, update_rates,
 };
 use crate::state::{
     get_precision, store_precisions, Config, CONFIG, OBSERVATIONS, OWNERSHIP_PROPOSAL,
@@ -290,7 +290,19 @@ pub fn execute(
             assets,
             min_assets_to_receive,
         } => withdraw_liquidity(deps, env, info, assets, min_assets_to_receive),
-        _ => Err(ContractError::NotSupported {}),
+        ExecuteMsg::Custom(LsdExecuteMsg::SyncRates {}) => {
+            let config = CONFIG.load(deps.storage)?;
+            let rates = sync_rates(deps, &env, &config)?;
+
+            Ok(Response::new()
+                .add_attribute("action", "sync_rates")
+                .add_attributes(config.pair_info.asset_infos.iter().map(|asset_info| {
+                    attr(
+                        format!("rate_{asset_info}"),
+                        rates.of(asset_info).to_string(),
+                    )
+                })))
+        }
     }
 }
 
@@ -494,12 +506,20 @@ pub fn withdraw_liquidity(
     let mut messages = refund_assets
         .clone()
         .into_iter()
+        .filter(|asset| !asset.amount.is_zero())
         .map(|asset| asset.into_msg(&info.sender))
         .collect::<StdResult<Vec<_>>>()?;
     messages.push(tf_burn_msg(
         env.contract.address.to_string(),
         coin(amount.u128(), config.pair_info.liquidity_token.to_string()),
     ));
+
+    if let Ok(rates) = last_rates(deps.storage, &config) {
+        let mut accrued = config.clone();
+        if let Ok(true) = accumulate_prices(deps.storage, &env, &mut accrued, &rates, &pools) {
+            CONFIG.save(deps.storage, &accrued)?;
+        }
+    }
 
     Ok(Response::new().add_messages(messages).add_attributes(vec![
         attr("action", "withdraw_liquidity"),
@@ -932,7 +952,13 @@ pub fn query_reverse_simulation(
     let scaled_before_commission = rates.scale_amount(
         &ask_asset.info,
         before_commission.to_decimal256(ask_precision)?,
-    )?;
+    )? + Uint128::one().to_decimal256(ask_precision)?;
+
+    if scaled_before_commission >= ask_pool.amount {
+        return Err(StdError::generic_err(
+            "The ask amount exceeds the pool balance",
+        ));
+    }
 
     let xp = pools.into_iter().map(|pool| pool.amount).collect_vec();
     let new_offer_pool_amount = calc_y(

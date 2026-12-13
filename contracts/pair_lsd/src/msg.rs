@@ -2,13 +2,21 @@ use cosmwasm_schema::cw_serde;
 use cosmwasm_std::{Addr, Binary, Decimal, Decimal256};
 
 use astroport::asset::AssetInfo;
-use astroport::pair::FeeShareConfig;
+use astroport::pair::{ExecuteMsgExt, FeeShareConfig};
+
+#[cw_serde]
+pub enum LsdExecuteMsg {
+    SyncRates {},
+}
+
+pub type ExecuteMsg = ExecuteMsgExt<LsdExecuteMsg>;
 
 #[cw_serde]
 pub struct RateProviderParams {
     pub asset_info: AssetInfo,
     pub contract: String,
     pub query: Binary,
+    pub expected_rate: Decimal256,
     pub max_daily_increase: Decimal,
     pub max_daily_decrease: Decimal,
 }

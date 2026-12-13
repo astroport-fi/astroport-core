@@ -9,7 +9,7 @@ use astroport::{asset::MINIMUM_LIQUIDITY_AMOUNT, pair::MAX_FEE_SHARE_BPS};
 use astroport_circular_buffer::error::BufferError;
 
 use crate::math::{MAX_AMP, MAX_AMP_CHANGE, MIN_AMP_CHANGING_TIME};
-use crate::rates::MAX_DAILY_RATE_CHANGE;
+use crate::rates::{INITIAL_RATE_TOLERANCE, MAX_DAILY_RATE_CHANGE};
 use crate::utils::MAX_FEE_BPS;
 
 /// This enum describes LSD pair contract errors
@@ -133,6 +133,16 @@ pub enum ContractError {
         rate: Decimal256,
         lower: Decimal256,
         upper: Decimal256,
+    },
+
+    #[error(
+        "Rate {rate} of {asset} is more than {} away from the expected {expected}",
+        INITIAL_RATE_TOLERANCE
+    )]
+    UnexpectedInitialRate {
+        asset: String,
+        rate: Decimal256,
+        expected: Decimal256,
     },
 
     #[error("Fee must not exceed {} bps", MAX_FEE_BPS)]

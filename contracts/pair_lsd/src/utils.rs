@@ -526,7 +526,11 @@ pub(crate) fn calculate_shares(
             .zip(&new_balances)
             .map(|(old_balance, new_balance)| {
                 let ideal_balance = dec_checked_multiply_ratio(*old_balance, deposit_d, init_d)?;
-                Ok(*new_balance - new_balance.abs_diff(ideal_balance) * imbalance_fee)
+                Ok(new_balance.checked_sub(
+                    new_balance
+                        .abs_diff(ideal_balance)
+                        .checked_mul(imbalance_fee)?,
+                )?)
             })
             .collect::<StdResult<Vec<_>>>()?;
         let charged_d = compute_d(amp, &charged_balances)?;

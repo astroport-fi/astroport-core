@@ -246,7 +246,7 @@ fn rate_guard() {
     assert_eq!(provider.last_rate, rate("2.5125"));
     assert_eq!(provider.rate, Some(rate("2.5125")));
     assert_eq!(provider.increase_allowance, Decimal256::zero());
-    assert_eq!(provider.decrease_allowance, rate("0.005"));
+    assert_eq!(provider.decrease_allowance, Decimal256::zero());
 
     helper.set_rate(&amp(), ERIS_HUB, "2.5126");
     assert!(matches!(
@@ -299,12 +299,12 @@ fn moving_back_and_forth_spends_the_allowance() {
     let mut helper = luna_amp_pool(false);
     let user = Addr::unchecked("user");
 
-    helper.set_rate(&amp(), ERIS_HUB, "2.5125");
+    helper.set_rate(&amp(), ERIS_HUB, "2.50625");
     swap(&mut helper, &user, &luna(), &amp(), UNIT);
     helper.set_rate(&amp(), ERIS_HUB, "2.5");
     swap(&mut helper, &user, &luna(), &amp(), UNIT);
 
-    for rate in ["2.5125", "2.4999"] {
+    for rate in ["2.5001", "2.4999"] {
         helper.set_rate(&amp(), ERIS_HUB, rate);
         assert!(matches!(
             swap_err(&mut helper, &luna(), UNIT),
@@ -312,8 +312,64 @@ fn moving_back_and_forth_spends_the_allowance() {
         ));
     }
 
-    helper.set_rate(&amp(), ERIS_HUB, "2.5");
+    helper.app.next_block(86400);
+    helper.set_rate(&amp(), ERIS_HUB, "2.5125");
     swap(&mut helper, &user, &luna(), &amp(), UNIT);
+}
+
+#[test]
+fn sync_moves_a_stuck_rate_by_the_allowance() {
+    let mut helper = luna_amp_pool(false);
+    let user = Addr::unchecked("user");
+    let rate = |rate: &str| Decimal256::from_str(rate).unwrap();
+    let last_rate = |helper: &Helper| helper.query_config().rate_providers[0].last_rate;
+
+    helper.app.next_block(45 * 86400);
+    helper.set_rate(&amp(), ERIS_HUB, "2.515");
+    assert!(matches!(
+        swap_err(&mut helper, &luna(), UNIT),
+        ContractError::RateOutOfBounds { .. }
+    ));
+
+    helper.sync_rates().unwrap();
+    assert_eq!(last_rate(&helper), rate("2.5125"));
+    helper.sync_rates().unwrap();
+    assert_eq!(last_rate(&helper), rate("2.5125"));
+    assert!(matches!(
+        swap_err(&mut helper, &luna(), UNIT),
+        ContractError::RateOutOfBounds { .. }
+    ));
+
+    helper.app.next_block(86400 / 4);
+    swap(&mut helper, &user, &luna(), &amp(), UNIT);
+    assert_eq!(last_rate(&helper), rate("2.515"));
+
+    helper.set_rate(&amp(), ERIS_HUB, "1.25");
+    helper.app.next_block(10 * 86400);
+    helper.sync_rates().unwrap();
+    assert_eq!(last_rate(&helper), rate("2.502425"));
+    helper.sync_rates().unwrap();
+    assert_eq!(last_rate(&helper), rate("2.502425"));
+}
+
+#[test]
+fn sync_lets_an_unfunded_pool_catch_up() {
+    let mut helper = Helper::new(&owner(), luna_amp_setup(false)).unwrap();
+    helper.app.next_block(45 * 86400);
+    helper.set_rate(&amp(), ERIS_HUB, "2.52");
+
+    let assets = [
+        helper.asset(&luna(), 2_520_000 * UNIT),
+        helper.asset(&amp(), 1_000_000 * UNIT),
+    ];
+    helper
+        .provide_liquidity(&owner(), &assets, None)
+        .unwrap_err();
+
+    helper.sync_rates().unwrap();
+    helper.app.next_block(86400);
+    helper.provide_liquidity(&owner(), &assets, None).unwrap();
+    assert_eq!(helper.query_d().unwrap().u128(), 5_040_000 * UNIT);
 }
 
 #[test]
@@ -402,6 +458,18 @@ fn validates_parameters() {
     setup.rates.push(RateSource::new(&amp(), ERIS_HUB, "2.5"));
     assert_eq!(err(setup), ContractError::DoublingAssets {});
 
+    for expected in ["2.47", "2.53"] {
+        let mut setup = luna_amp_setup(false);
+        setup.rates[0].expected_rate = expected;
+        assert!(matches!(
+            err(setup),
+            ContractError::UnexpectedInitialRate { .. }
+        ));
+    }
+    let mut setup = luna_amp_setup(false);
+    setup.rates[0].expected_rate = "2.52";
+    Helper::new(&owner(), setup).unwrap();
+
     let mut setup = luna_amp_setup(false);
     setup.fee_bps = 101;
     assert_eq!(err(setup), ContractError::FeeOutOfBounds {});
@@ -488,4 +556,23 @@ fn cumulative_prices_accrue_at_the_last_accepted_rate() {
 
     helper.app.next_block(100);
     assert_within(price(&helper), 500_980_000, 501_010_000);
+}
+
+#[test]
+fn withdrawal_accrues_prices_at_the_reserves_before_it() {
+    let mut helper = luna_amp_pool(false);
+    helper.app.next_block(100);
+
+    let shares = helper.native_balance(&helper.lp_token, &owner());
+    helper
+        .withdraw_liquidity(&owner(), shares, vec![], None)
+        .unwrap();
+
+    let prices = helper.query_prices().unwrap().cumulative_prices;
+    let price = prices
+        .iter()
+        .find(|(from, _, _)| from == &helper.assets[&amp()])
+        .unwrap()
+        .2;
+    assert_within(price.u128(), 249_990_000, 250_000_000);
 }

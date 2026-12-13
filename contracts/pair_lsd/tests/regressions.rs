@@ -441,3 +441,88 @@ fn mixed_decimals_dust_buys_nothing() {
     let back = swap(&mut helper, &user, &lsd, &luna(), got);
     assert!(back < 1000 * UNIT);
 }
+
+#[test]
+fn reverse_simulation_covers_the_ask_at_a_rate_below_one() {
+    let lsd = TestCoin::cw20("LSD");
+    let mut helper = Helper::new(
+        &owner(),
+        Setup {
+            test_coins: vec![amp(), lsd.clone()],
+            amp: 100,
+            fee_bps: 0,
+            rates: vec![RateSource::new(&lsd, ERIS_HUB, "0.1")],
+            registered: false,
+        },
+    )
+    .unwrap();
+    let assets = [
+        helper.asset(&amp(), 1000 * UNIT),
+        helper.asset(&lsd, 10_000 * UNIT),
+    ];
+    helper.provide_liquidity(&owner(), &assets, None).unwrap();
+    let user = Addr::unchecked("user");
+
+    for ask in [1u128, 9, 101, 1_005, 77_777, 3 * UNIT] {
+        let ask_asset = helper.asset(&lsd, ask);
+        let offer = helper
+            .simulate_reverse_swap(&ask_asset, None)
+            .unwrap()
+            .offer_amount;
+        let offer_asset = helper.asset(&amp(), offer.u128());
+        helper.give_me_money(&[offer_asset.clone()], &user);
+        let before = helper.coin_balance(&lsd, &user);
+        let AssetInfo::Token { contract_addr } = offer_asset.info else {
+            unreachable!()
+        };
+        let msg = Cw20ExecuteMsg::Send {
+            contract: helper.pair_addr.to_string(),
+            amount: offer,
+            msg: to_json_binary(&Cw20HookMsg::Swap {
+                ask_asset_info: None,
+                belief_price: None,
+                max_spread: Some(Decimal::percent(50)),
+                to: None,
+            })
+            .unwrap(),
+        };
+        helper
+            .app
+            .execute_contract(user.clone(), contract_addr, &msg, &[])
+            .unwrap();
+        let got = helper.coin_balance(&lsd, &user) - before;
+        assert!(got >= ask, "ask {ask}, offer {offer}, got {got}");
+    }
+}
+
+#[test]
+fn oversized_one_sided_deposit_is_an_error() {
+    let mut helper = empty_pool(Decimal::permille(5), 100, 100);
+    let first = [helper.asset(&luna(), 2_500_000), helper.asset(&amp(), UNIT)];
+    helper.provide_liquidity(&owner(), &first, None).unwrap();
+
+    let huge = [
+        helper.asset(&luna(), 1_000_000_000 * UNIT),
+        helper.asset(&amp(), 0),
+    ];
+    assert!(helper.simulate_provide(&huge).is_err());
+    assert!(helper.provide_liquidity(&owner(), &huge, None).is_err());
+}
+
+#[test]
+fn dust_withdrawal_skips_zero_refunds() {
+    let mut helper = pool(5);
+    let amp_before = helper.coin_balance(&amp(), &owner());
+
+    helper
+        .withdraw_liquidity(&owner(), 2, vec![], None)
+        .unwrap();
+    assert_eq!(helper.coin_balance(&amp(), &owner()), amp_before);
+}
+
+#[test]
+fn reverse_simulation_rejects_more_than_the_pool_holds() {
+    let helper = pool(0);
+    let ask = helper.asset(&luna(), 2_500_000 * UNIT - 2);
+    assert!(helper.simulate_reverse_swap(&ask, None).is_err());
+}

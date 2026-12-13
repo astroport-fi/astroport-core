@@ -13,6 +13,7 @@ use crate::state::{Config, RateProvider, RATE_PROVIDERS};
 
 pub const RATE_WINDOW: u64 = 86400;
 pub const MAX_DAILY_RATE_CHANGE: Decimal = Decimal::percent(10);
+pub const INITIAL_RATE_TOLERANCE: Decimal = Decimal::percent(1);
 
 #[derive(Deserialize)]
 #[serde(crate = "cosmwasm_schema::serde")]
@@ -99,30 +100,42 @@ fn accept_rate(
     env: &Env,
     info: &AssetInfo,
     mut provider: RateProvider,
+    clamp: bool,
 ) -> Result<RateProvider, ContractError> {
-    let rate = query_rate(querier, &provider)?;
+    let mut rate = query_rate(querier, &provider)?;
     let now = env.block.time.seconds();
     let (increase, decrease) = allowances(&provider, now);
-    let upper = provider.last_rate * (Decimal256::one() + increase);
     let lower = provider.last_rate * (Decimal256::one() - decrease);
-
-    if rate < lower || rate > upper {
-        return Err(ContractError::RateOutOfBounds {
-            asset: info.to_string(),
-            rate,
-            lower,
-            upper,
-        });
-    }
-
-    let moved = rate.abs_diff(provider.last_rate) / provider.last_rate;
-    if rate > provider.last_rate {
-        provider.increase_allowance = increase.saturating_sub(moved);
-        provider.decrease_allowance = decrease;
+    let upper = provider.last_rate * (Decimal256::one() + increase);
+    let relative = |rate: Decimal256| -> StdResult<Decimal256> {
+        rate.abs_diff(provider.last_rate)
+            .atomics()
+            .checked_mul_ceil((Decimal256::one().atomics(), provider.last_rate.atomics()))
+            .map(Decimal256::new)
+            .map_err(|err| StdError::generic_err(err.to_string()))
+    };
+    let allowance = if rate > provider.last_rate {
+        increase
     } else {
-        provider.increase_allowance = increase;
-        provider.decrease_allowance = decrease.saturating_sub(moved);
+        decrease
+    };
+
+    let mut moved = relative(rate)?;
+    if moved > allowance {
+        if !clamp {
+            return Err(ContractError::RateOutOfBounds {
+                asset: info.to_string(),
+                rate,
+                lower,
+                upper,
+            });
+        }
+        rate = rate.clamp(lower, upper);
+        moved = relative(rate)?.min(allowance);
     }
+
+    provider.increase_allowance = increase.saturating_sub(moved);
+    provider.decrease_allowance = decrease.saturating_sub(moved);
     provider.last_rate = rate;
     provider.updated_at = now;
 
@@ -133,6 +146,7 @@ fn accepted_providers(
     deps: Deps,
     env: &Env,
     config: &Config,
+    clamp: bool,
 ) -> Result<Vec<(AssetInfo, Option<RateProvider>)>, ContractError> {
     config
         .pair_info
@@ -141,7 +155,7 @@ fn accepted_providers(
         .map(|info| {
             let provider = RATE_PROVIDERS
                 .may_load(deps.storage, info.to_string())?
-                .map(|provider| accept_rate(&deps.querier, env, info, provider))
+                .map(|provider| accept_rate(&deps.querier, env, info, provider, clamp))
                 .transpose()?;
             Ok((info.clone(), provider))
         })
@@ -164,11 +178,24 @@ fn rates_of(providers: &[(AssetInfo, Option<RateProvider>)]) -> Rates {
 }
 
 pub fn load_rates(deps: Deps, env: &Env, config: &Config) -> Result<Rates, ContractError> {
-    Ok(rates_of(&accepted_providers(deps, env, config)?))
+    Ok(rates_of(&accepted_providers(deps, env, config, false)?))
 }
 
 pub fn update_rates(deps: DepsMut, env: &Env, config: &Config) -> Result<Rates, ContractError> {
-    let providers = accepted_providers(deps.as_ref(), env, config)?;
+    save_rates(deps, env, config, false)
+}
+
+pub fn sync_rates(deps: DepsMut, env: &Env, config: &Config) -> Result<Rates, ContractError> {
+    save_rates(deps, env, config, true)
+}
+
+fn save_rates(
+    deps: DepsMut,
+    env: &Env,
+    config: &Config,
+    clamp: bool,
+) -> Result<Rates, ContractError> {
+    let providers = accepted_providers(deps.as_ref(), env, config, clamp)?;
 
     for (info, provider) in &providers {
         if let Some(provider) = provider {
@@ -243,6 +270,15 @@ pub fn init_rate_provider(
         updated_at: env.block.time.seconds(),
     };
     provider.last_rate = query_rate(&deps.querier, &provider)?;
+
+    let deviation = provider.last_rate.abs_diff(params.expected_rate);
+    if deviation > params.expected_rate * Decimal256::from(INITIAL_RATE_TOLERANCE) {
+        return Err(ContractError::UnexpectedInitialRate {
+            asset: params.asset_info.to_string(),
+            rate: provider.last_rate,
+            expected: params.expected_rate,
+        });
+    }
     RATE_PROVIDERS.save(deps.storage, params.asset_info.to_string(), &provider)?;
 
     Ok(())
