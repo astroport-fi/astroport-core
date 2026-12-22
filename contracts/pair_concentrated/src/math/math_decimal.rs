@@ -57,6 +57,30 @@ pub(crate) fn df_dd(
         - d / N
 }
 
+#[derive(Default)]
+struct Steps {
+    last: Option<Decimal256>,
+    shrunk: bool,
+}
+
+impl Steps {
+    /// The iteration ends on a zero step, or on a step that fails to shrink
+    /// after the steps within TOL have started shrinking.
+    fn done(&mut self, step: Decimal256) -> bool {
+        let shrinking = self.last.map_or(false, |last| step < last);
+        if step.is_zero() || (self.shrunk && !shrinking) {
+            return true;
+        }
+        self.shrunk = self.shrunk || (shrinking && step <= TOL);
+        self.last = Some(step);
+        false
+    }
+
+    fn within_tol(&self) -> bool {
+        self.last.map_or(false, |last| last <= TOL)
+    }
+}
+
 pub(crate) fn newton_d(
     x: &[Decimal256],
     a: Decimal256,
@@ -65,12 +89,17 @@ pub(crate) fn newton_d(
     let mut d_prev: SignedDecimal256 = (N * geometric_mean(x)).into();
     let x = x.iter().map(SignedDecimal256::from).collect_vec();
 
+    let mut steps = Steps::default();
     for _ in 0..MAX_ITER {
         let d = d_prev - f(d_prev, &x, a, gamma) / df_dd(d_prev, &x, a, gamma);
-        if d.diff(d_prev) <= TOL {
-            return d.try_into();
+        if steps.done(d.diff(d_prev)) {
+            return d_prev.try_into();
         }
         d_prev = d;
+    }
+
+    if steps.within_tol() {
+        return d_prev.try_into();
     }
 
     Err(StdError::generic_err("newton_d is not converging"))
@@ -112,13 +141,18 @@ pub(crate) fn newton_y(
     let mut xi_1 = x0;
     x[j] = x0;
 
+    let mut steps = Steps::default();
     for _ in 0..MAX_ITER {
         let xi = xi_1 - f(d.into(), &x, a, gamma) / df_dx(d, &x, a, gamma, j);
-        if xi.diff(xi_1) <= TOL {
-            return xi.try_into();
+        if steps.done(xi.diff(xi_1)) {
+            return xi_1.try_into();
         }
         x[j] = xi;
         xi_1 = xi;
+    }
+
+    if steps.within_tol() {
+        return xi_1.try_into();
     }
 
     Err(StdError::generic_err("newton_y is not converging"))
@@ -254,6 +288,77 @@ mod tests {
     }
 
     #[test]
+    fn test_dust_swap_gets_no_more_than_the_curve_pays() {
+        let amp = Decimal256::from_str("10").unwrap();
+        let gamma = Decimal256::from_str("0.000145").unwrap();
+        let price_scale = Decimal256::from_str("12.992156344101911709").unwrap();
+        let offer = Decimal256::from_str("0.00000040666386193").unwrap();
+        let x0 = Decimal256::from_str("9.409672410818515160").unwrap();
+        let sat = Decimal256::from_str("0.00000001").unwrap();
+
+        for sats in (74381739u128..74391139).step_by(97) {
+            let xs = [
+                x0,
+                Decimal256::from_ratio(sats, 100000000u128) * price_scale,
+            ];
+            let d = newton_d(&xs, amp, gamma).unwrap();
+            let y = newton_y(&[xs[0] + offer, xs[1]], amp, gamma, d, 1).unwrap();
+            let dy = (xs[1] - y) / price_scale;
+            assert!(
+                dy < sat * Decimal256::from_str("3.2").unwrap(),
+                "{sats}: {dy}"
+            );
+            assert!(
+                dy > sat * Decimal256::from_str("3").unwrap(),
+                "{sats}: {dy}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_one_sat_deposit_moves_d_by_one_sat() {
+        let amp = Decimal256::from_str("10").unwrap();
+        let gamma = Decimal256::from_str("0.000145").unwrap();
+        let price_scale = Decimal256::from_str("12.992156344101911709").unwrap();
+        let x0 = Decimal256::from_str("9.409672410818515160").unwrap();
+        let max_step = Decimal256::from_str("0.0000002").unwrap();
+
+        let d_at = |sats: u128| {
+            let xs = [
+                x0,
+                Decimal256::from_ratio(sats, 100000000u128) * price_scale,
+            ];
+            newton_d(&xs, amp, gamma).unwrap()
+        };
+
+        let mut prev = d_at(74387957);
+        for sats in 74387958u128..74388358 {
+            let d = d_at(sats);
+            assert!(d > prev && d - prev < max_step, "{sats}: {prev} -> {d}");
+            prev = d;
+        }
+    }
+
+    #[test]
+    fn test_solvers_agree_in_an_imbalanced_pool() {
+        let amp = Decimal256::from_str("10").unwrap();
+        let gamma = Decimal256::from_str("0.000145").unwrap();
+        let xs = [
+            Decimal256::from_str("0.003705").unwrap(),
+            Decimal256::from_str("2.694822412873192079").unwrap(),
+        ];
+
+        let d = newton_d(&xs, amp, gamma).unwrap();
+        let y = newton_y(&xs, amp, gamma, d, 1).unwrap();
+
+        let diff = if y > xs[1] { y - xs[1] } else { xs[1] - y };
+        assert!(
+            diff < Decimal256::from_str("0.000000000001").unwrap(),
+            "{y}"
+        );
+    }
+
+    #[test]
     fn test_compute_d_for_lsd() {
         let pools = &[
             Decimal256::from_atomics(888787u128, 6).unwrap(),
@@ -264,7 +369,7 @@ mod tests {
 
         let d = newton_d(pools, amp, gamma).unwrap();
 
-        assert_eq!(d.to_string(), "1.757575508957576976")
+        assert_eq!(d.to_string(), "1.757577541949719898")
     }
 
     #[test]
@@ -279,7 +384,7 @@ mod tests {
         // 0.000145
         let gamma = Decimal256::from_atomics(145u8, 6).unwrap();
         let d = newton_d(pools, amp, gamma).unwrap();
-        assert_eq!(d.to_string(), "33532826223.999399077170285763")
+        assert_eq!(d.to_string(), "33532826223.999398318078075311")
     }
 
     #[test]

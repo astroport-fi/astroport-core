@@ -1502,14 +1502,25 @@ fn check_small_trades() {
     ];
     helper.provide_liquidity(&owner, &assets).unwrap();
 
-    // Trying to mess the last price with lowest possible swap
-    for _ in 0..1000 {
-        helper.app.next_block(30);
-        let offer_asset = helper.assets[&test_coins[1]].with_balance(1u8);
-        helper
-            .swap_full_params(&owner, &offer_asset, None, Some(Decimal::MAX))
-            .unwrap();
-    }
+    let offer_asset = helper.assets[&test_coins[1]].with_balance(1u8);
+    let err = helper
+        .swap_full_params(&owner, &offer_asset, None, Some(Decimal::MAX))
+        .unwrap_err();
+    assert_eq!(ContractError::SwapTooSmall {}, err.downcast().unwrap());
+
+    let too_small = ContractError::SwapTooSmall {}.to_string();
+    let err = helper.simulate_swap(&offer_asset, None).unwrap_err();
+    assert!(err.to_string().contains(&too_small), "{err}");
+    let err = helper
+        .simulate_reverse_swap(&offer_asset, None)
+        .unwrap_err();
+    assert!(err.to_string().contains(&too_small), "{err}");
+
+    let offer_asset = helper.assets[&test_coins[1]].with_balance(10u8);
+    helper.simulate_swap(&offer_asset, None).unwrap();
+    helper
+        .swap_full_params(&owner, &offer_asset, None, Some(Decimal::MAX))
+        .unwrap();
 
     // Check that after price scale adjustments (even they are small) internal value is still nearly balanced
     let config = helper.query_config().unwrap();
@@ -1590,14 +1601,11 @@ fn check_small_trades_18decimals() {
     ];
     helper.provide_liquidity(&owner, &assets).unwrap();
 
-    // Trying to mess the last price with lowest possible swap
-    for _ in 0..1000 {
-        helper.app.next_block(30);
-        let offer_asset = helper.assets[&test_coins[1]].with_balance(1u8);
-        helper
-            .swap_full_params(&owner, &offer_asset, None, Some(Decimal::MAX))
-            .unwrap();
-    }
+    let offer_asset = helper.assets[&test_coins[1]].with_balance(1u8);
+    let err = helper
+        .swap_full_params(&owner, &offer_asset, None, Some(Decimal::MAX))
+        .unwrap_err();
+    assert_eq!(ContractError::SwapTooSmall {}, err.downcast().unwrap());
 
     // Check that after price scale adjustments (even they are small) internal value is still nearly balanced
     let config = helper.query_config().unwrap();
@@ -1784,14 +1792,11 @@ fn swaps_after_ramp_and_repeg_profit_floor() {
 
     helper.app.next_block(100_000);
 
-    // A swap which is too small to update the price does not take the new baseline either
     let dust = helper.assets[&test_coins[0]].with_balance(9u128);
-    let before_dust = helper.query_config().unwrap().pool_state.price_state;
-    helper.swap(&user, &dust, Some(f64_to_dec(0.5))).unwrap();
-    assert_eq!(
-        helper.query_config().unwrap().pool_state.price_state,
-        before_dust
-    );
+    let err = helper
+        .swap(&user, &dust, Some(f64_to_dec(0.5)))
+        .unwrap_err();
+    assert_eq!(ContractError::SwapTooSmall {}, err.downcast().unwrap());
 
     // The ramp took more than a tiny swap earns, still the swap passes
     helper

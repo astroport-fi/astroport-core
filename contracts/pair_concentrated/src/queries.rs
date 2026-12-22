@@ -8,7 +8,7 @@ use astroport::asset::{Asset, AssetInfo};
 use astroport::cosmwasm_ext::{DecimalToInteger, IntegerToDecimal};
 use astroport::pair::{
     ConfigResponse, CumulativePricesResponse, PoolResponse, ReverseSimulationResponse,
-    SimulationResponse,
+    SimulationResponse, MIN_TRADE_SIZE,
 };
 use astroport::pair_concentrated::{ConcentratedPoolConfig, QueryMsg};
 use astroport::querier::{query_factory_config, query_fee_info, query_supply};
@@ -148,6 +148,9 @@ pub fn query_simulation(
     let ask_asset_prec = precisions.get_precision(&pools[ask_ind].info)?;
 
     before_swap_check(&pools, offer_asset_dec.amount)?;
+    if offer_asset_dec.amount < MIN_TRADE_SIZE {
+        return Err(ContractError::SwapTooSmall {});
+    }
 
     let xs = pools.iter().map(|asset| asset.amount).collect_vec();
 
@@ -170,6 +173,10 @@ pub fn query_simulation(
         &env,
         maker_fee_share,
     )?;
+
+    if swap_result.dy + swap_result.maker_fee < MIN_TRADE_SIZE {
+        return Err(ContractError::SwapTooSmall {});
+    }
 
     Ok(SimulationResponse {
         return_amount: swap_result.dy.to_uint(ask_asset_prec)?,
@@ -201,6 +208,10 @@ pub fn query_reverse_simulation(
     let xs = pools.iter().map(|asset| asset.amount).collect_vec();
     let (offer_amount, spread_amount, commission_amount) =
         compute_offer_amount(&xs, ask_asset_dec.amount, ask_ind, &config, &env)?;
+
+    if ask_asset_dec.amount < MIN_TRADE_SIZE || offer_amount < MIN_TRADE_SIZE {
+        return Err(ContractError::SwapTooSmall {});
+    }
 
     Ok(ReverseSimulationResponse {
         offer_amount: offer_amount.to_uint(offer_asset_prec)?,
