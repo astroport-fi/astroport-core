@@ -10,7 +10,7 @@ use astroport::asset::{
 };
 use astroport::cosmwasm_ext::{AbsDiff, IntegerToDecimal};
 use astroport::observation::OracleObservation;
-use astroport::pair::{ExecuteMsg, PoolResponse, MAX_FEE_SHARE_BPS};
+use astroport::pair::{ExecuteMsg, PoolResponse, MAX_FEE_SHARE_BPS, MIN_TRADE_SIZE};
 use astroport::pair_concentrated::{
     ConcentratedPoolParams, ConcentratedPoolUpdateParams, PromoteParams, QueryMsg, UpdatePoolParams,
 };
@@ -772,17 +772,14 @@ fn check_swaps_simple() {
 
     let price1 = helper.observe_price(0).unwrap();
     helper.app.next_block(10);
-    // Swapping the lowest amount possible which results in positive return amount
-    helper
+    let err = helper
         .swap(
             &user,
             &helper.assets[&test_coins[1]].with_balance(2u128),
             None,
         )
-        .unwrap();
-    let price2 = helper.observe_price(0).unwrap();
-    // With such a small swap size contract doesn't store observation
-    assert_eq!(price1, price2);
+        .unwrap_err();
+    assert_eq!(too_small_error(), err.downcast().unwrap());
 
     helper.app.next_block(10);
     // Swap the smallest possible amount which gets observation saved
@@ -795,10 +792,10 @@ fn check_swaps_simple() {
         .unwrap();
     let price3 = helper.observe_price(0).unwrap();
     // Prove that price didn't jump that much
-    let diff = price3.diff(price2);
+    let diff = price3.diff(price1);
     assert!(
-        diff / price2 < f64_to_dec(0.005),
-        "price jumped from {price2} to {price3} which is more than 0.5%"
+        diff / price1 < f64_to_dec(0.005),
+        "price jumped from {price1} to {price3} which is more than 0.5%"
     );
 }
 
@@ -912,6 +909,7 @@ fn check_amp_gamma_change() {
         ma_half_time: None,
         allowed_xcp_profit_drop: None,
         xcp_profit_losses_threshold: None,
+        min_trade_size: None,
     });
 
     let err = helper.update_config(&random_user, &action).unwrap_err();
@@ -1383,7 +1381,7 @@ fn provide_liquidity_with_autostaking_to_generator() {
         .unwrap();
 
     let amount = helper.query_incentives_deposit(helper.lp_token.to_string(), &owner);
-    assert_eq!(amount, Uint128::new(99993));
+    assert_eq!(amount, Uint128::new(100275));
 }
 
 #[test]
@@ -1655,7 +1653,7 @@ fn check_correct_fee_share() {
         .last_price;
     assert_eq!(
         last_price,
-        Decimal256::from_str("1.00002547691681928").unwrap()
+        Decimal256::from_str("1.000025476916838873").unwrap()
     );
 
     // Check that the shared fees are sent
@@ -1683,7 +1681,7 @@ fn check_correct_fee_share() {
         .last_price;
     assert_eq!(
         last_price,
-        Decimal256::from_str("1.00000012189799475").unwrap()
+        Decimal256::from_str("1.000000121885169859").unwrap()
     );
 
     helper
@@ -1702,7 +1700,7 @@ fn check_correct_fee_share() {
         .last_price;
     assert_eq!(
         last_price,
-        Decimal256::from_str("1.000025476507856498").unwrap()
+        Decimal256::from_str("1.000025476507876538").unwrap()
     );
 
     // Disable fee share
@@ -1762,6 +1760,98 @@ fn test_lsd_corner_case() {
     );
 }
 
+fn too_small_error() -> ContractError {
+    ContractError::SwapTooSmall {
+        min_offer: MIN_TRADE_SIZE,
+        min_return: MIN_TRADE_SIZE,
+    }
+}
+
+#[test]
+fn check_min_trade_size_per_pool() {
+    let owner = Addr::unchecked("owner");
+
+    let test_coins = vec![TestCoin::native("uusd"), TestCoin::native("uluna")];
+
+    let params = ConcentratedPoolParams {
+        price_scale: f64_to_dec(4.360000915600192),
+        ..common_pcl_params()
+    };
+
+    let mut helper = Helper::new(&owner, test_coins.clone(), params).unwrap();
+
+    let assets = vec![
+        helper.assets[&test_coins[0]].with_balance(8_000_000000u128),
+        helper.assets[&test_coins[1]].with_balance(1_834_862000u128),
+    ];
+    helper.provide_liquidity(&owner, &assets).unwrap();
+
+    let set_min_trade_size = |helper: &mut Helper, sizes: [&str; 2]| {
+        let action = ConcentratedPoolUpdateParams::Update(UpdatePoolParams {
+            mid_fee: None,
+            out_fee: None,
+            fee_gamma: None,
+            repeg_profit_threshold: None,
+            min_price_scale_delta: None,
+            ma_half_time: None,
+            allowed_xcp_profit_drop: None,
+            xcp_profit_losses_threshold: None,
+            min_trade_size: Some(sizes.map(|size| Decimal::from_str(size).unwrap())),
+        });
+        helper.update_config(&owner, &action)
+    };
+    let too_small = |min_offer: &str, min_return: &str| ContractError::SwapTooSmall {
+        min_offer: Decimal256::from_str(min_offer).unwrap(),
+        min_return: Decimal256::from_str(min_return).unwrap(),
+    };
+
+    let err = set_min_trade_size(&mut helper, ["0", "0.00001"]).unwrap_err();
+    assert_eq!(
+        ContractError::PclError(PclError::IncorrectPoolParam(
+            "min_trade_size".to_string(),
+            "0.000000000000000001".to_string(),
+            "1".to_string()
+        )),
+        err.downcast().unwrap()
+    );
+
+    let luna_100 = helper.assets[&test_coins[1]].with_balance(100u8);
+    helper.simulate_swap(&luna_100, None).unwrap();
+    helper
+        .swap_full_params(&owner, &luna_100, None, Some(Decimal::MAX))
+        .unwrap();
+
+    // 100 uluna is above its own minimum, the uusd it returns is below the uusd one
+    set_min_trade_size(&mut helper, ["0.001", "0.00001"]).unwrap();
+    let err = helper
+        .swap_full_params(&owner, &luna_100, None, Some(Decimal::MAX))
+        .unwrap_err();
+    assert_eq!(too_small("0.00001", "0.001"), err.downcast().unwrap());
+    let err = helper.simulate_swap(&luna_100, None).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains(&too_small("0.00001", "0.001").to_string()),
+        "{err}"
+    );
+
+    let luna_300 = helper.assets[&test_coins[1]].with_balance(300u16);
+    helper.simulate_swap(&luna_300, None).unwrap();
+    helper
+        .swap_full_params(&owner, &luna_300, None, Some(Decimal::MAX))
+        .unwrap();
+
+    set_min_trade_size(&mut helper, ["0.000001", "0.000001"]).unwrap();
+    let luna_2 = helper.assets[&test_coins[1]].with_balance(2u8);
+    helper.simulate_swap(&luna_2, None).unwrap();
+    helper
+        .swap_full_params(&owner, &luna_2, None, Some(Decimal::MAX))
+        .unwrap();
+    let luna_1 = helper.assets[&test_coins[1]].with_balance(1u8);
+    helper
+        .swap_full_params(&owner, &luna_1, None, Some(Decimal::MAX))
+        .unwrap();
+}
+
 #[test]
 fn check_small_trades() {
     let owner = Addr::unchecked("owner");
@@ -1782,14 +1872,25 @@ fn check_small_trades() {
     ];
     helper.provide_liquidity(&owner, &assets).unwrap();
 
-    // Trying to mess the last price with lowest possible swap
-    for _ in 0..1000 {
-        helper.app.next_block(30);
-        let offer_asset = helper.assets[&test_coins[1]].with_balance(1u8);
-        helper
-            .swap_full_params(&owner, &offer_asset, None, Some(Decimal::MAX))
-            .unwrap();
-    }
+    let offer_asset = helper.assets[&test_coins[1]].with_balance(1u8);
+    let err = helper
+        .swap_full_params(&owner, &offer_asset, None, Some(Decimal::MAX))
+        .unwrap_err();
+    assert_eq!(too_small_error(), err.downcast().unwrap());
+
+    let too_small = too_small_error().to_string();
+    let err = helper.simulate_swap(&offer_asset, None).unwrap_err();
+    assert!(err.to_string().contains(&too_small), "{err}");
+    let err = helper
+        .simulate_reverse_swap(&offer_asset, None)
+        .unwrap_err();
+    assert!(err.to_string().contains(&too_small), "{err}");
+
+    let offer_asset = helper.assets[&test_coins[1]].with_balance(10u8);
+    helper.simulate_swap(&offer_asset, None).unwrap();
+    helper
+        .swap_full_params(&owner, &offer_asset, None, Some(Decimal::MAX))
+        .unwrap();
 
     // Check that after price scale adjustments (even they are small) internal value is still nearly balanced
     let config = helper.query_config().unwrap();
@@ -1862,14 +1963,11 @@ fn check_small_trades_18decimals() {
     ];
     helper.provide_liquidity(&owner, &assets).unwrap();
 
-    // Trying to mess the last price with lowest possible swap
-    for _ in 0..1000 {
-        helper.app.next_block(30);
-        let offer_asset = helper.assets[&test_coins[1]].with_balance(1u8);
-        helper
-            .swap_full_params(&owner, &offer_asset, None, Some(Decimal::MAX))
-            .unwrap();
-    }
+    let offer_asset = helper.assets[&test_coins[1]].with_balance(1u8);
+    let err = helper
+        .swap_full_params(&owner, &offer_asset, None, Some(Decimal::MAX))
+        .unwrap_err();
+    assert_eq!(too_small_error(), err.downcast().unwrap());
 
     // Check that after price scale adjustments (even they are small) internal value is still nearly balanced
     let config = helper.query_config().unwrap();

@@ -933,6 +933,7 @@ fn check_amp_gamma_change() {
         ma_half_time: None,
         allowed_xcp_profit_drop: None,
         xcp_profit_losses_threshold: None,
+        min_trade_size: None,
     });
 
     let err = helper.update_config(&random_user, &action).unwrap_err();
@@ -1413,7 +1414,7 @@ fn provide_liquidity_with_autostaking_to_generator() {
         .unwrap();
 
     let amount = helper.query_incentives_deposit(helper.lp_token.to_string(), &owner);
-    assert_eq!(amount, Uint128::new(99993));
+    assert_eq!(amount, Uint128::new(100275));
 }
 
 #[test]
@@ -1694,7 +1695,7 @@ fn check_correct_fee_share() {
         .last_price;
     assert_eq!(
         last_price,
-        Decimal256::from_str("1.00002547691681928").unwrap()
+        Decimal256::from_str("1.000025476916838873").unwrap()
     );
 
     // Check that the shared fees are sent
@@ -1722,7 +1723,7 @@ fn check_correct_fee_share() {
         .last_price;
     assert_eq!(
         last_price,
-        Decimal256::from_str("1.00000012189799475").unwrap()
+        Decimal256::from_str("1.000000121885169859").unwrap()
     );
 
     helper
@@ -1741,7 +1742,7 @@ fn check_correct_fee_share() {
         .last_price;
     assert_eq!(
         last_price,
-        Decimal256::from_str("1.000025476507856498").unwrap()
+        Decimal256::from_str("1.000025476507876538").unwrap()
     );
 
     // Disable fee share

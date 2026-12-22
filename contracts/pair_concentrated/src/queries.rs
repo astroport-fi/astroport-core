@@ -24,7 +24,9 @@ use astroport_pcl_common::{calc_d, get_xcp};
 use crate::contract::LP_TOKEN_PRECISION;
 use crate::error::ContractError;
 use crate::state::{BALANCES, CONFIG, OBSERVATIONS};
-use crate::utils::{calculate_shares, get_assets_with_precision, pool_info, query_pools};
+use crate::utils::{
+    calculate_shares, get_assets_with_precision, pool_info, query_pools, swap_too_small,
+};
 
 /// Exposes all the queries available in the contract.
 ///
@@ -181,6 +183,9 @@ pub fn query_simulation(
     let ask_asset_prec = precisions.get_precision(&pools[ask_ind].info)?;
 
     before_swap_check(&pools, offer_asset_dec.amount)?;
+    if offer_asset_dec.amount < config.pool_params.min_trade_size(offer_ind) {
+        return Err(swap_too_small(&config.pool_params, offer_ind));
+    }
 
     let xs = pools.iter().map(|asset| asset.amount).collect_vec();
 
@@ -209,6 +214,12 @@ pub fn query_simulation(
         maker_fee_share,
         share_fee_share,
     )?;
+
+    if swap_result.dy + swap_result.maker_fee + swap_result.share_fee
+        < config.pool_params.min_trade_size(ask_ind)
+    {
+        return Err(swap_too_small(&config.pool_params, offer_ind));
+    }
 
     Ok(SimulationResponse {
         return_amount: swap_result.dy.to_uint(ask_asset_prec)?,
@@ -240,6 +251,12 @@ pub fn query_reverse_simulation(
     let xs = pools.iter().map(|asset| asset.amount).collect_vec();
     let (offer_amount, spread_amount, commission_amount) =
         compute_offer_amount(&xs, ask_asset_dec.amount, ask_ind, &config, &env)?;
+
+    if ask_asset_dec.amount < config.pool_params.min_trade_size(ask_ind)
+        || offer_amount < config.pool_params.min_trade_size(offer_ind)
+    {
+        return Err(swap_too_small(&config.pool_params, offer_ind));
+    }
 
     Ok(ReverseSimulationResponse {
         offer_amount: offer_amount.to_uint(offer_asset_prec)?,

@@ -9,15 +9,16 @@ use cw_storage_plus::Map;
 
 use astroport::asset::{AssetInfo, PairInfo};
 use astroport::cosmwasm_ext::{AbsDiff, IntegerToDecimal};
-use astroport::pair::FeeShareConfig;
+use astroport::pair::{FeeShareConfig, MIN_TRADE_SIZE};
 use astroport::pair_concentrated::{PromoteParams, UpdatePoolParams};
 
 use crate::consts::{
     AMP_MAX, AMP_MIN, FEE_GAMMA_MAX, FEE_GAMMA_MIN, FEE_TOL, GAMMA_MAX, GAMMA_MIN,
     MAX_ALLOWED_XCP_PROFIT_DROP, MAX_CHANGE, MAX_FEE, MAX_XCP_PROFIT_THRESHOLD,
     MA_HALF_TIME_LIMITS, MIN_ALLOWED_XCP_PROFIT_DROP, MIN_AMP_CHANGING_TIME, MIN_FEE,
-    MIN_XCP_PROFIT_THRESHOLD, N_POW2, PRICE_SCALE_DELTA_MAX, PRICE_SCALE_DELTA_MIN,
-    REPEG_PROFIT_THRESHOLD_MAX, REPEG_PROFIT_THRESHOLD_MIN, TWO,
+    MIN_TRADE_SIZE_LOWER_LIMIT, MIN_TRADE_SIZE_UPPER_LIMIT, MIN_XCP_PROFIT_THRESHOLD, N_POW2,
+    PRICE_SCALE_DELTA_MAX, PRICE_SCALE_DELTA_MIN, REPEG_PROFIT_THRESHOLD_MAX,
+    REPEG_PROFIT_THRESHOLD_MIN, TWO,
 };
 use crate::error::PclError;
 use crate::math::{calc_d, get_xcp, half_float_pow};
@@ -70,6 +71,9 @@ pub struct PoolParams {
     #[serde(default)]
     /// Total allowed xCP profit drop i.e. cap for `price_state.xcp_profit_losses`
     pub xcp_profit_losses_threshold: Decimal,
+    #[serde(default)]
+    /// The smallest swap offer and return per pool asset. MIN_TRADE_SIZE applies when it is not set
+    pub min_trade_size: Option<[Decimal; 2]>,
 }
 
 /// Validates input value against its limits.
@@ -89,6 +93,11 @@ where
 }
 
 impl PoolParams {
+    pub fn min_trade_size(&self, asset_ind: usize) -> Decimal256 {
+        self.min_trade_size
+            .map_or(MIN_TRADE_SIZE, |sizes| sizes[asset_ind].into())
+    }
+
     /// Intended to update current pool parameters. Performs validation of the new parameters.
     /// Returns a vector of attributes with updated parameters.
     ///
@@ -187,6 +196,22 @@ impl PoolParams {
             attributes.push(attr(
                 "xcp_profit_losses_threshold",
                 xcp_profit_losses_threshold.to_string(),
+            ));
+        }
+
+        if let Some(min_trade_size) = update_params.min_trade_size {
+            for size in min_trade_size {
+                validate_param(
+                    "min_trade_size",
+                    size,
+                    MIN_TRADE_SIZE_LOWER_LIMIT,
+                    MIN_TRADE_SIZE_UPPER_LIMIT,
+                )?;
+            }
+            self.min_trade_size = Some(min_trade_size);
+            attributes.push(attr(
+                "min_trade_size",
+                format!("{}, {}", min_trade_size[0], min_trade_size[1]),
             ));
         }
 
@@ -1034,6 +1059,7 @@ mod test {
             ma_half_time: 600,
             allowed_xcp_profit_drop: f64_to_dec(1e-12),
             xcp_profit_losses_threshold: f64_to_dec(1e-11),
+            min_trade_size: None,
         };
 
         let mut pool_state = PoolState {

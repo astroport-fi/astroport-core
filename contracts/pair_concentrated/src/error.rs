@@ -1,4 +1,4 @@
-use cosmwasm_std::{ConversionOverflowError, OverflowError, StdError, Uint128};
+use cosmwasm_std::{ConversionOverflowError, Decimal256, OverflowError, StdError, Uint128};
 use thiserror::Error;
 
 use cw_utils::{ParseReplyError, PaymentError};
@@ -85,4 +85,10 @@ pub enum ContractError {
 
     #[error("Operation is not supported")]
     NotSupported {},
+
+    #[error("Swap is too small: the offer must be at least {min_offer} and the return at least {min_return}")]
+    SwapTooSmall {
+        min_offer: Decimal256,
+        min_return: Decimal256,
+    },
 }

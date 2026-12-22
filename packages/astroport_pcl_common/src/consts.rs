@@ -68,3 +68,7 @@ pub const MAX_ALLOWED_XCP_PROFIT_DROP: Decimal = Decimal::raw(1000000000000);
 pub const MIN_XCP_PROFIT_THRESHOLD: Decimal = Decimal::zero();
 /// Maximum allowed cumulative xCP profit real drop threshold (1e-4)
 pub const MAX_XCP_PROFIT_THRESHOLD: Decimal = Decimal::raw(100000000000000);
+/// The lowest value a pool can set as its minimum trade size (1e-18)
+pub const MIN_TRADE_SIZE_LOWER_LIMIT: Decimal = Decimal::raw(1);
+/// The highest value a pool can set as its minimum trade size (1.0)
+pub const MIN_TRADE_SIZE_UPPER_LIMIT: Decimal = Decimal::raw(1000000000000000000);
