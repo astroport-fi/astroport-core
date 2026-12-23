@@ -1695,7 +1695,7 @@ fn check_correct_fee_share() {
         .last_price;
     assert_eq!(
         last_price,
-        Decimal256::from_str("1.000025476916838873").unwrap()
+        Decimal256::from_str("1.00002547691681928").unwrap()
     );
 
     // Check that the shared fees are sent
@@ -1723,7 +1723,7 @@ fn check_correct_fee_share() {
         .last_price;
     assert_eq!(
         last_price,
-        Decimal256::from_str("1.000000121885169859").unwrap()
+        Decimal256::from_str("1.000000121865207133").unwrap()
     );
 
     helper
@@ -1742,7 +1742,7 @@ fn check_correct_fee_share() {
         .last_price;
     assert_eq!(
         last_price,
-        Decimal256::from_str("1.000025476507876538").unwrap()
+        Decimal256::from_str("1.0000254765078565").unwrap()
     );
 
     // Disable fee share

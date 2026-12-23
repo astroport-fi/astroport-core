@@ -1,6 +1,6 @@
 use cosmwasm_std::{Decimal256, Fraction, StdError, StdResult, Uint128};
 
-use crate::consts::{HALFPOW_TOL, MAX_ITER, N, N_POW2, TOL};
+use crate::consts::{HALFPOW_TOL, MAX_ITER, N, N_POW2, TOL, TWO};
 use crate::math::signed_decimal::SignedDecimal256;
 use itertools::Itertools;
 
@@ -55,27 +55,51 @@ pub(crate) fn df_dd(
         - d / N
 }
 
+/// Steps below this share of the value are finer than the iteration can resolve (1e-16)
+const REL_TOL: Decimal256 = Decimal256::raw(100);
+
 #[derive(Default)]
 struct Steps {
-    last: Option<Decimal256>,
-    shrunk: bool,
+    last: Option<SignedDecimal256>,
+    converging: bool,
 }
 
 impl Steps {
-    /// The iteration ends on a zero step, or on a step that fails to shrink
-    /// after the steps within TOL have started shrinking.
-    fn done(&mut self, step: Decimal256) -> bool {
-        let shrinking = self.last.map_or(false, |last| step < last);
-        if step.is_zero() || (self.shrunk && !shrinking) {
-            return true;
+    /// Takes the value and the one Newton's method proposes next. Returns the value to continue
+    /// from, or None if the current one is the result.
+    ///
+    /// The iteration ends on a step below REL_TOL, or on a step that fails to shrink after a step
+    /// within TOL was at most half of the one before it. Rounding in the derivative can make steps
+    /// jump back and forth over the root: a step back by more than half of the previous one is
+    /// halved.
+    fn next(
+        &mut self,
+        value: SignedDecimal256,
+        proposed: SignedDecimal256,
+    ) -> Option<SignedDecimal256> {
+        let mut step = proposed - value;
+        if let Some(last) = self.last {
+            if step.is_negative() != last.is_negative() && step.abs() * TWO > last.abs() {
+                step = step / TWO;
+            }
         }
-        self.shrunk = self.shrunk || (shrinking && step <= TOL);
+
+        let size = step.abs();
+        let last_size = self.last.map(|last| last.abs());
+        if size <= value.abs() * REL_TOL
+            || (self.converging && last_size.map_or(false, |last| size >= last))
+        {
+            return None;
+        }
+
+        self.converging =
+            self.converging || (size <= TOL && last_size.map_or(false, |last| size * TWO <= last));
         self.last = Some(step);
-        false
+        Some(value + step)
     }
 
     fn within_tol(&self) -> bool {
-        self.last.map_or(false, |last| last <= TOL)
+        self.last.map_or(false, |last| last.abs() <= TOL)
     }
 }
 
@@ -90,10 +114,10 @@ pub(crate) fn newton_d(
     let mut steps = Steps::default();
     for _ in 0..MAX_ITER {
         let d = d_prev - f(d_prev, &x, a, gamma) / df_dd(d_prev, &x, a, gamma);
-        if steps.done(d.diff(d_prev)) {
-            return d_prev.try_into();
+        match steps.next(d_prev, d) {
+            Some(next) => d_prev = next,
+            None => return d_prev.try_into(),
         }
-        d_prev = d;
     }
 
     if steps.within_tol() {
@@ -142,11 +166,11 @@ pub(crate) fn newton_y(
     let mut steps = Steps::default();
     for _ in 0..MAX_ITER {
         let xi = xi_1 - f(d.into(), &x, a, gamma) / df_dx(d, &x, a, gamma, j);
-        if steps.done(xi.diff(xi_1)) {
-            return xi_1.try_into();
+        match steps.next(xi_1, xi) {
+            Some(next) => xi_1 = next,
+            None => return xi_1.try_into(),
         }
-        x[j] = xi;
-        xi_1 = xi;
+        x[j] = xi_1;
     }
 
     if steps.within_tol() {
@@ -353,6 +377,62 @@ mod tests {
         );
     }
 
+    /// Amp, gamma, internal reserves, the offer of the first asset and the exact output of the
+    /// second one, found by bisection in 80 digits
+    #[test]
+    fn test_solvers_near_gamma_min() {
+        let cases = [
+            (
+                "40",
+                "0.00000001",
+                "0.05015",
+                "0.1",
+                "0.00001",
+                "0.000019935820149988",
+            ),
+            (
+                "1",
+                "0.00000001",
+                "0.0437",
+                "0.1",
+                "0.00001",
+                "0.000022877937978246",
+            ),
+            (
+                "40",
+                "0.00000002",
+                "0.00002",
+                "100",
+                "0.00001",
+                "33.329831966719440000",
+            ),
+            (
+                "1",
+                "0.0000001",
+                "0.000048938",
+                "13.0077",
+                "0.00000000025",
+                "0.000066444723012189",
+            ),
+        ];
+
+        for (amp, gamma, x0, x1, offer, exact) in cases {
+            let dec = |val: &str| Decimal256::from_str(val).unwrap();
+            let (amp, gamma, x1) = (dec(amp), dec(gamma), dec(x1));
+
+            let d = newton_d(&[dec(x0), x1], amp, gamma).unwrap();
+            let y = newton_y(&[dec(x0) + dec(offer), x1], amp, gamma, d, 1).unwrap();
+
+            let exact = dec(exact);
+            let diff = (x1 - y).abs_diff(exact);
+            assert!(
+                diff < exact * dec("0.00001"),
+                "{} instead of {exact}",
+                x1 - y
+            );
+        }
+    }
+
     #[test]
     fn test_compute_d_for_lsd() {
         let pools = &[
@@ -364,7 +444,7 @@ mod tests {
 
         let d = newton_d(pools, amp, gamma).unwrap();
 
-        assert_eq!(d.to_string(), "1.757577541949719898")
+        assert_eq!(d.to_string(), "1.757577541949719544")
     }
 
     #[test]
@@ -379,7 +459,25 @@ mod tests {
         // 0.000145
         let gamma = Decimal256::from_atomics(145u8, 6).unwrap();
         let d = newton_d(pools, amp, gamma).unwrap();
-        assert_eq!(d.to_string(), "33532826223.999398318078075311")
+        assert_eq!(d.to_string(), "33532826223.999399077170285763")
+    }
+
+    #[test]
+    fn test_compute_d_roar_2() {
+        // ROAR - LUNA state 31.10.24
+        let mut pools = vec![
+            Decimal256::from_atomics(47_390_926_195_845468u128, 6).unwrap(), // ROAR
+            Decimal256::from_atomics(253_513_175187u128, 6).unwrap(),        // LUNA
+        ];
+        let price_scale = Decimal256::from_str("195378.240503734285873338").unwrap();
+        pools[1] *= price_scale;
+
+        // 10.0
+        let amp = Decimal256::from_atomics(10u8, 0).unwrap();
+        // 0.000145
+        let gamma = Decimal256::from_atomics(145u8, 6).unwrap();
+        let d = newton_d(&pools, amp, gamma).unwrap();
+        assert_eq!(d.to_string(), "96913828253.848195323301108245")
     }
 
     #[test]

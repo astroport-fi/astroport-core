@@ -270,6 +270,16 @@ pub(crate) fn swap_too_small(pool_params: &PoolParams, offer_ind: usize) -> Cont
     }
 }
 
+/// Converts to token units rounding up
+pub(crate) fn to_uint_ceil(amount: Decimal256, precision: u8) -> StdResult<Uint128> {
+    let floor: Uint128 = amount.to_uint(precision)?;
+    if floor.to_decimal256(precision)? < amount {
+        Ok(floor + Uint128::one())
+    } else {
+        Ok(floor)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fmt::Display;

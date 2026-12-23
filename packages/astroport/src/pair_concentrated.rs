@@ -69,6 +69,7 @@ pub struct PromoteParams {
 
 /// This enum intended for parameters update.
 #[cw_serde]
+#[allow(clippy::large_enum_variant)]
 pub enum ConcentratedPoolUpdateParams {
     /// Allows to update fee parameters as well as repeg_profit_threshold, min_price_scale_delta and EMA interval.
     Update(UpdatePoolParams),
