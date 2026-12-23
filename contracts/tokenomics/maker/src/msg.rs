@@ -176,11 +176,14 @@ pub enum QueryMsg {
 
 /// Migrates a Maker 1.7.0 to 2.x. The owner and seize config are kept; the rest of the old
 /// config (governance, second receiver, dev fund, pre-upgrade rewards) and the old bridges are
-/// replaced by what's given here.
+/// replaced by what's given here. `router`, `base_asset` and `legs` are required.
+///
+/// A Maker 2.0.0 keeps its whole state and takes an empty message.
 #[cw_serde]
+#[derive(Default)]
 pub struct MigrateMsg {
-    pub router: String,
-    pub base_asset: AssetInfo,
+    pub router: Option<String>,
+    pub base_asset: Option<AssetInfo>,
     /// Keeps the old max spread if not set
     pub max_spread: Option<Decimal>,
     /// Keeps the old cooldown if not set; `0` removes it
@@ -188,6 +191,7 @@ pub struct MigrateMsg {
     /// Addresses allowed to call collect. Empty (the default) means anyone can.
     #[serde(default)]
     pub collectors: Vec<String>,
+    #[serde(default)]
     pub legs: Vec<Leg>,
     #[serde(default)]
     pub routes: Vec<(AssetInfo, Vec<SwapOperation>)>,

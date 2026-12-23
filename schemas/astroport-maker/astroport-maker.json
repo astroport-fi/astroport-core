@@ -1,6 +1,6 @@
 {
   "contract_name": "astroport-maker",
-  "contract_version": "2.0.0",
+  "contract_version": "2.0.1",
   "idl_version": "1.0.0",
   "instantiate": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -1058,16 +1058,18 @@
   "migrate": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "MigrateMsg",
-    "description": "Migrates a Maker 1.7.0 to 2.x. The owner and seize config are kept; the rest of the old config (governance, second receiver, dev fund, pre-upgrade rewards) and the old bridges are replaced by what's given here.",
+    "description": "Migrates a Maker 1.7.0 to 2.x. The owner and seize config are kept; the rest of the old config (governance, second receiver, dev fund, pre-upgrade rewards) and the old bridges are replaced by what's given here. `router`, `base_asset` and `legs` are required.\n\nA Maker 2.0.0 keeps its whole state and takes an empty message.",
     "type": "object",
-    "required": [
-      "base_asset",
-      "legs",
-      "router"
-    ],
     "properties": {
       "base_asset": {
-        "$ref": "#/definitions/AssetInfo"
+        "anyOf": [
+          {
+            "$ref": "#/definitions/AssetInfo"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "collect_cooldown": {
         "description": "Keeps the old cooldown if not set; `0` removes it",
@@ -1087,6 +1089,7 @@
         }
       },
       "legs": {
+        "default": [],
         "type": "array",
         "items": {
           "$ref": "#/definitions/Leg"
@@ -1104,7 +1107,10 @@
         ]
       },
       "router": {
-        "type": "string"
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "routes": {
         "default": [],

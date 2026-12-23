@@ -7,8 +7,9 @@ use cosmwasm_std::{
 };
 use cw20::{BalanceResponse, Cw20QueryMsg, MinterResponse};
 
-use astroport::asset::{native_asset_info, token_asset_info, AssetInfo, PairInfo};
+use astroport::asset::{native_asset_info, token_asset_info, AssetInfo, AssetInfoExt, PairInfo};
 use astroport::factory::{PairConfig, PairType};
+use astroport::pair_concentrated::ConcentratedPoolParams;
 use astroport_maker::error::ContractError;
 use astroport_maker::msg::{
     AssetWithLimit, CollectAsset, Config, ExecuteMsg, InstantiateMsg, Leg, LegAction, MigrateMsg,
@@ -46,6 +47,17 @@ fn pair_contract() -> Box<dyn Contract<Empty>> {
             astroport_pair::contract::query,
         )
         .with_reply_empty(astroport_pair::contract::reply),
+    )
+}
+
+fn pcl_contract() -> Box<dyn Contract<Empty>> {
+    Box::new(
+        ContractWrapper::new_with_empty(
+            astroport_pair_concentrated::contract::execute,
+            astroport_pair_concentrated::contract::instantiate,
+            astroport_pair_concentrated::queries::query,
+        )
+        .with_reply_empty(astroport_pair_concentrated::contract::reply),
     )
 }
 
@@ -157,6 +169,7 @@ impl Suite {
 
         let token_code = app.store_code(token_contract());
         let pair_code = app.store_code(pair_contract());
+        let pcl_code = app.store_code(pcl_contract());
         let registry_code = app.store_code(registry_contract());
         let factory_code = app.store_code(factory_contract());
         let router_code = app.store_code(router_contract());
@@ -180,16 +193,21 @@ impl Suite {
                 factory_code,
                 owner.clone(),
                 &astroport::factory::InstantiateMsg {
-                    pair_configs: vec![PairConfig {
-                        code_id: pair_code,
-                        pair_type: PairType::Xyk {},
+                    pair_configs: [
+                        (pair_code, PairType::Xyk {}),
+                        (pcl_code, PairType::Custom("concentrated".to_string())),
+                    ]
+                    .map(|(code_id, pair_type)| PairConfig {
+                        code_id,
+                        pair_type,
                         total_fee_bps: 30,
                         maker_fee_bps: 0,
                         is_disabled: false,
                         is_generator_disabled: false,
                         permissioned: false,
                         whitelist: None,
-                    }],
+                    })
+                    .to_vec(),
                     token_code_id: token_code,
                     fee_address: None,
                     generator_address: None,
@@ -314,6 +332,70 @@ impl Suite {
 
     /// A 1:1 xyk pool with POOL_DEPTH of each side.
     fn pool(&mut self, a: &AssetInfo, b: &AssetInfo) -> Addr {
+        let pair = self.create_pair(PairType::Xyk {}, a, b, None);
+        self.fund(&pair, a, POOL_DEPTH);
+        self.fund(&pair, b, POOL_DEPTH);
+        pair
+    }
+
+    /// A 1:1 concentrated pool of two native tokens with POOL_DEPTH of each side.
+    fn pcl_pool(&mut self, a: &AssetInfo, b: &AssetInfo) -> Addr {
+        let dec = |val: &str| val.parse::<Decimal>().unwrap();
+        let params = ConcentratedPoolParams {
+            amp: dec("10"),
+            gamma: dec("0.000145"),
+            mid_fee: dec("0.0026"),
+            out_fee: dec("0.0045"),
+            fee_gamma: dec("0.00023"),
+            repeg_profit_threshold: dec("0.000002"),
+            min_price_scale_delta: dec("0.000146"),
+            price_scale: Decimal::one(),
+            ma_half_time: 600,
+            track_asset_balances: None,
+            fee_share: None,
+            allowed_xcp_profit_drop: None,
+            xcp_profit_losses_threshold: None,
+        };
+        let pair = self.create_pair(
+            PairType::Custom("concentrated".to_string()),
+            a,
+            b,
+            Some(to_json_binary(&params).unwrap()),
+        );
+
+        let owner = self.owner.clone();
+        self.fund(&owner, a, POOL_DEPTH);
+        self.fund(&owner, b, POOL_DEPTH);
+        let assets = vec![a.with_balance(POOL_DEPTH), b.with_balance(POOL_DEPTH)];
+        let mut funds = assets
+            .iter()
+            .map(|asset| asset.as_coin().unwrap())
+            .collect::<Vec<_>>();
+        funds.sort_by(|a, b| a.denom.cmp(&b.denom));
+        self.app
+            .execute_contract(
+                owner,
+                pair.clone(),
+                &astroport::pair::ExecuteMsg::ProvideLiquidity {
+                    assets,
+                    slippage_tolerance: None,
+                    auto_stake: None,
+                    receiver: None,
+                    min_lp_to_receive: None,
+                },
+                &funds,
+            )
+            .unwrap();
+        pair
+    }
+
+    fn create_pair(
+        &mut self,
+        pair_type: PairType,
+        a: &AssetInfo,
+        b: &AssetInfo,
+        init_params: Option<Binary>,
+    ) -> Addr {
         for asset in [a, b] {
             if let AssetInfo::NativeToken { denom } = asset {
                 self.app
@@ -334,9 +416,9 @@ impl Suite {
                 self.owner.clone(),
                 self.factory.clone(),
                 &astroport::factory::ExecuteMsg::CreatePair {
-                    pair_type: PairType::Xyk {},
+                    pair_type,
                     asset_infos: vec![a.clone(), b.clone()],
-                    init_params: None,
+                    init_params,
                 },
                 &[],
             )
@@ -351,9 +433,6 @@ impl Suite {
                 },
             )
             .unwrap();
-
-        self.fund(&pair.contract_addr, a, POOL_DEPTH);
-        self.fund(&pair.contract_addr, b, POOL_DEPTH);
         pair.contract_addr
     }
 
@@ -1167,8 +1246,8 @@ fn migrate_from_fixture(chain: &str) {
             suite.owner.clone(),
             maker.clone(),
             &MigrateMsg {
-                router: suite.router.to_string(),
-                base_asset: usdc.clone(),
+                router: Some(suite.router.to_string()),
+                base_asset: Some(usdc.clone()),
                 max_spread: None,
                 collect_cooldown: None,
                 collectors: vec!["keeper".to_string()],
@@ -1236,8 +1315,8 @@ fn migrate_from_fixture(chain: &str) {
         suite.owner.clone(),
         maker,
         &MigrateMsg {
-            router: suite.router.to_string(),
-            base_asset: usdc,
+            router: Some(suite.router.to_string()),
+            base_asset: Some(usdc),
             max_spread: None,
             collect_cooldown: None,
             collectors: vec![],
@@ -1247,6 +1326,70 @@ fn migrate_from_fixture(chain: &str) {
         suite.maker_code,
     );
     assert_eq!(err(res), ContractError::MigrationError {});
+}
+
+/// A 2.0.0 keeps its state, so it doesn't take a new configuration.
+#[test]
+fn migrates_maker_v200() {
+    let mut suite = Suite::new();
+    let usdc = native_asset_info(USDC.to_string());
+    let maker = suite
+        .maker(InstantiateMsg {
+            owner: OWNER.to_string(),
+            router: suite.router.to_string(),
+            base_asset: usdc,
+            max_spread: None,
+            collect_cooldown: None,
+            collectors: vec!["keeper".to_string()],
+            legs: vec![Leg {
+                share: Decimal::one(),
+                route: vec![],
+                action: LegAction::Send {
+                    recipient: "dev_dao".to_string(),
+                },
+            }],
+            routes: vec![],
+        })
+        .unwrap();
+    cw2::set_contract_version(
+        suite.app.contract_storage_mut(&maker).as_mut(),
+        "astroport-maker",
+        "2.0.0",
+    )
+    .unwrap();
+    let config = |suite: &Suite| -> Config {
+        suite
+            .app
+            .wrap()
+            .query_wasm_smart(&maker, &QueryMsg::Config {})
+            .unwrap()
+    };
+    let before = config(&suite);
+
+    let new_config = MigrateMsg {
+        router: Some("router".to_string()),
+        ..Default::default()
+    };
+    let res = suite.app.migrate_contract(
+        suite.owner.clone(),
+        maker.clone(),
+        &new_config,
+        suite.maker_code,
+    );
+    assert_eq!(err(res), ContractError::MigrationError {});
+
+    suite
+        .app
+        .migrate_contract(
+            suite.owner.clone(),
+            maker.clone(),
+            &Empty {},
+            suite.maker_code,
+        )
+        .unwrap();
+    assert_eq!(config(&suite), before);
+    let version = cw2::query_contract_info(&suite.app.wrap(), maker.to_string()).unwrap();
+    assert_eq!(version.version, env!("CARGO_PKG_VERSION"));
 }
 
 #[test]
@@ -1318,6 +1461,66 @@ fn swap_and_send_leg_and_dust() {
         "got {astro_out}"
     );
     assert_eq!(suite.balance(&maker, &usdc), 0);
+}
+
+/// A concentrated pool refuses a swap below its minimum size. Neither a fee nor a leg share that
+/// small fails the collect.
+#[test]
+fn amounts_below_pcl_minimum_are_skipped() {
+    let mut suite = Suite::new();
+    let (luna, usdc, atom, astro) = (
+        native_asset_info(LUNA.to_string()),
+        native_asset_info(USDC.to_string()),
+        native_asset_info(ATOM.to_string()),
+        native_asset_info(ASTRO.to_string()),
+    );
+    suite.pcl_pool(&luna, &usdc);
+    suite.pcl_pool(&usdc, &astro);
+    suite.pool(&atom, &usdc);
+
+    let maker = suite
+        .maker(InstantiateMsg {
+            owner: OWNER.to_string(),
+            router: suite.router.to_string(),
+            base_asset: usdc.clone(),
+            max_spread: None,
+            collect_cooldown: None,
+            collectors: vec![],
+            legs: vec![
+                Leg {
+                    share: Decimal::percent(20),
+                    route: vec![hop(&usdc, &astro)],
+                    action: LegAction::Send {
+                        recipient: "astro_receiver".to_string(),
+                    },
+                },
+                Leg {
+                    share: Decimal::percent(80),
+                    route: vec![],
+                    action: LegAction::Send {
+                        recipient: "dev_dao".to_string(),
+                    },
+                },
+            ],
+            routes: vec![
+                (luna.clone(), vec![hop(&luna, &usdc)]),
+                (atom.clone(), vec![hop(&atom, &usdc)]),
+            ],
+        })
+        .unwrap();
+
+    suite.fund(&maker, &luna, 9);
+    suite.fund(&maker, &atom, 1_000000);
+    suite
+        .collect(&maker, &[(&luna, None), (&atom, None)])
+        .unwrap();
+    assert_eq!(suite.balance(&maker, &luna), 9);
+    assert_eq!(suite.balance(&maker, &atom), 0);
+    assert!(suite.balance(&Addr::unchecked("dev_dao"), &usdc) > 700000);
+
+    suite.fund(&maker, &usdc, 40);
+    suite.collect(&maker, &[]).unwrap();
+    assert_eq!(suite.balance(&maker, &usdc), 8);
 }
 
 /// With `collectors` set only they can collect; an empty list opens it up again.
@@ -1621,6 +1824,9 @@ fn small_amounts_use_a_larger_probe() {
     within_spread(minimum(3_000_000), 3_000_000);
     // under 1_000 out even the whole amount can't be priced: dust
     assert_eq!(minimum(999), 0);
+    // the pool refuses the whole amount but not a larger one: dust as well
+    assert_eq!(minimum(99), 0);
+    assert_eq!(minimum(1), 0);
 
     // a route that can't be simulated at all fails the collect instead of being skipped
     let mut broken = MockQuerier::default();

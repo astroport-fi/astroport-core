@@ -254,7 +254,7 @@ dependencies = [
 
 [[package]]
 name = "astroport-maker"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "anyhow",
  "astroport 5.19.0",
@@ -262,6 +262,7 @@ dependencies = [
  "astroport-factory 1.10.0",
  "astroport-native-coin-registry 1.1.0",
  "astroport-pair 2.2.0",
+ "astroport-pair-concentrated",
  "astroport-pair-stable",
  "astroport-router",
  "astroport-test",

@@ -78,8 +78,9 @@ the legs, so a balance too big for a leg's route can be split in parts as well.
 
 The probe only sets the rate if it returns at least 1000 units, so that integer rounding stays under 0.1% of it. For
 smaller amounts the Maker tries larger probes (a hundredth, a tenth, then the whole amount); a probe that a pool refuses
-outright is skipped the same way, and only the whole amount failing to simulate fails the collect. What can't be priced
-even then is skipped, left for a later collect and reported with a `skipped_dust` attribute. A leg share that is too
+outright is skipped the same way. If the whole amount is refused too, the Maker simulates larger amounts: when one of
+them works, the fee is below what a pool on the route accepts; when none does, the route is broken and the collect fails.
+What's too small to price or to swap is skipped, left for a later collect and reported with a `skipped_dust` attribute. A leg share that is too
 small to swap is also skipped and stays in the Maker for the next split.
 
 The Maker measures a swap against the pool as it is at execution, so it can't tell that the pool was pushed off market
@@ -290,7 +291,9 @@ Returns the Maker's balances of the listed assets. Zero balances are left out.
 
 ## Migration
 
-Only a Maker at `astroport-maker` 1.7.0 can be migrated. The migration:
+A Maker at `astroport-maker` 2.0.0 keeps its whole state and is migrated with an empty message, `{}`.
+
+The migration of a Maker at 1.7.0:
 
 - keeps the owner, any pending ownership proposal, the seize config and the last collect time;
 - keeps `max_spread` and `collect_cooldown` unless the message sets them (`collect_cooldown: 0` removes it);
