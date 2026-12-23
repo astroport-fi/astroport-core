@@ -16,6 +16,9 @@ pub enum ContractError {
     #[error("Pair was already registered")]
     PairWasRegistered {},
 
+    #[error("Pair belongs to another factory")]
+    PairFactoryMismatch {},
+
     #[error("Duplicate of pair configs")]
     PairConfigDuplicate {},
 

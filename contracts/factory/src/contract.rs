@@ -21,7 +21,7 @@ use astroport::pair::InstantiateMsg as PairInstantiateMsg;
 
 use crate::error::ContractError;
 use crate::migration::migrate_pair_configs;
-use crate::querier::query_pair_info;
+use crate::querier::{query_pair_config, query_pair_info};
 use crate::state::{
     check_asset_infos, pair_key, read_pairs, TmpPairInfo, CONFIG, OWNERSHIP_PROPOSAL, PAIRS,
     PAIR_CONFIGS, TMP_PAIR_INFO, TRACKER_CONFIG,
@@ -129,6 +129,8 @@ pub struct UpdateConfig {
 /// * **ExecuteMsg::Deregister { asset_infos }** Removes an existing pair from the factory.
 /// * The asset information is for the assets that are traded in the pair.
 ///
+/// * **ExecuteMsg::Register { pair }** Adds a pair that was instantiated outside the factory.
+///
 /// * **ExecuteMsg::ProposeNewOwner { owner, expires_in }** Creates a request to change contract ownership.
 ///
 /// * **ExecuteMsg::DropOwnershipProposal {}** Removes a request to change contract ownership.
@@ -166,6 +168,7 @@ pub fn execute(
             init_params,
         } => execute_create_pair(deps, info, env, pair_type, asset_infos, init_params),
         ExecuteMsg::Deregister { asset_infos } => deregister(deps, info, asset_infos),
+        ExecuteMsg::Register { pair } => register(deps, env, info, pair),
         ExecuteMsg::ProposeNewOwner { owner, expires_in } => {
             let config = CONFIG.load(deps.storage)?;
 
@@ -408,6 +411,50 @@ pub fn reply(deps: DepsMut, _env: Env, msg: Reply) -> Result<Response, ContractE
     }
 }
 
+/// Adds a pair that was instantiated outside the factory.
+///
+/// * **pair** is the address of the pair contract.
+///
+/// ## Executor
+/// Only the owner can execute this.
+pub fn register(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    pair: String,
+) -> Result<Response, ContractError> {
+    let config = CONFIG.load(deps.storage)?;
+
+    if info.sender != config.owner {
+        return Err(ContractError::Unauthorized {});
+    }
+
+    let pair_addr = deps.api.addr_validate(&pair)?;
+    let pair_info = query_pair_info(&deps.querier, &pair_addr)?;
+
+    ensure!(
+        pair_info.contract_addr == pair_addr
+            && query_pair_config(&deps.querier, &pair_addr)?.factory_addr == env.contract.address,
+        ContractError::PairFactoryMismatch {}
+    );
+
+    if !PAIR_CONFIGS.has(deps.storage, pair_info.pair_type.to_string()) {
+        return Err(ContractError::PairConfigNotFound {});
+    }
+
+    check_asset_infos(deps.api, &pair_info.asset_infos)?;
+    let pair_key = pair_key(&pair_info.asset_infos);
+    if PAIRS.has(deps.storage, &pair_key) {
+        return Err(ContractError::PairWasRegistered {});
+    }
+    PAIRS.save(deps.storage, &pair_key, &pair_addr)?;
+
+    Ok(Response::new().add_attributes(vec![
+        attr("action", "register"),
+        attr("pair_contract_addr", pair_addr),
+    ]))
+}
+
 /// Removes an existing pair from the factory.
 ///
 /// * **asset_infos** is a vector with assets for which we deregister the pair.
@@ -599,6 +646,7 @@ pub fn migrate(deps: DepsMut, _env: Env, _msg: Empty) -> Result<Response, Contra
     match contract_version.contract.as_ref() {
         "astroport-factory" => match contract_version.version.as_ref() {
             "1.8.0" | "1.8.1" | "1.9.0" => migrate_pair_configs(deps.storage)?,
+            "1.10.0" => {}
             _ => return Err(ContractError::MigrationError {}),
         },
         _ => return Err(ContractError::MigrationError {}),
