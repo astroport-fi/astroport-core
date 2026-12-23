@@ -938,8 +938,8 @@ pub fn migrate(deps: DepsMut, _env: Env, msg: MigrateMsg) -> Result<Response, Co
 
     match contract_version.contract.as_ref() {
         "astroport-pair-concentrated" => match contract_version.version.as_ref() {
-            "4.0.0" | "4.0.1" | "4.1.0" | "4.1.1" | "4.1.2" | "4.2.0" | "4.2.1" | "4.2.2"
-            | "4.3.0" | "4.4.0" => migrate_legacy_config(deps.storage)?,
+            "4.0.0" | "4.0.1" | "4.0.2" | "4.1.0" | "4.1.1" | "4.1.2" | "4.2.0" | "4.2.1"
+            | "4.2.2" | "4.3.0" | "4.4.0" => migrate_legacy_config(deps.storage)?,
             "4.5.0" => {}
             _ => return Err(ContractError::MigrationError {}),
         },
