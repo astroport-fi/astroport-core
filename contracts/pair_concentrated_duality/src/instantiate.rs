@@ -97,6 +97,7 @@ pub fn instantiate(
         ma_half_time: Some(params.ma_half_time),
         allowed_xcp_profit_drop: params.allowed_xcp_profit_drop,
         xcp_profit_losses_threshold: params.xcp_profit_losses_threshold,
+        min_trade_size: None,
     })?;
 
     let pool_state = PoolState {

@@ -936,6 +936,7 @@ fn check_amp_gamma_change() {
         ma_half_time: None,
         allowed_xcp_profit_drop: None,
         xcp_profit_losses_threshold: None,
+        min_trade_size: None,
     });
 
     let err = helper.update_config(&random_user, &action).unwrap_err();
@@ -1421,7 +1422,7 @@ fn provide_liquidity_with_autostaking_to_generator() {
         .unwrap();
 
     let amount = helper.query_incentives_deposit(helper.lp_token.to_string(), &owner);
-    assert_eq!(amount.u128(), 99993);
+    assert_eq!(amount.u128(), 100275);
 }
 
 #[test]

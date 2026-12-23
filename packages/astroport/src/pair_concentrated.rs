@@ -55,6 +55,8 @@ pub struct UpdatePoolParams {
     pub ma_half_time: Option<u64>,
     pub allowed_xcp_profit_drop: Option<Decimal>,
     pub xcp_profit_losses_threshold: Option<Decimal>,
+    /// The smallest swap offer and return the pool accepts, per pool asset and in the pool assets order
+    pub min_trade_size: Option<[Decimal; 2]>,
 }
 
 /// Amp and gamma should be changed gradually. This structure holds all necessary parameters.
@@ -67,6 +69,7 @@ pub struct PromoteParams {
 
 /// This enum intended for parameters update.
 #[cw_serde]
+#[allow(clippy::large_enum_variant)]
 pub enum ConcentratedPoolUpdateParams {
     /// Allows to update fee parameters as well as repeg_profit_threshold, min_price_scale_delta and EMA interval.
     Update(UpdatePoolParams),

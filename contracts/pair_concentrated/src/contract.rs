@@ -46,7 +46,7 @@ use astroport_pcl_common::utils::{
 use crate::error::ContractError;
 use crate::state::{withhold, BALANCES, CONFIG, EXIT_ONLY, OBSERVATIONS, OWNERSHIP_PROPOSAL};
 use crate::utils::{
-    accumulate_swap_sizes, calculate_shares, get_assets_with_precision, query_pools,
+    accumulate_swap_sizes, calculate_shares, get_assets_with_precision, query_pools, swap_too_small,
 };
 
 /// Contract name that is used for migration.
@@ -109,6 +109,7 @@ pub fn instantiate(
         ma_half_time: Some(params.ma_half_time),
         allowed_xcp_profit_drop: params.allowed_xcp_profit_drop,
         xcp_profit_losses_threshold: params.xcp_profit_losses_threshold,
+        min_trade_size: None,
     })?;
 
     let pool_state = PoolState {
@@ -710,6 +711,9 @@ fn swap(
     pools[offer_ind].amount -= offer_asset_dec.amount;
 
     before_swap_check(&pools, offer_asset_dec.amount)?;
+    if offer_asset_dec.amount < config.pool_params.min_trade_size(offer_ind) {
+        return Err(swap_too_small(&config.pool_params, offer_ind));
+    }
 
     let mut xs = pools.iter().map(|asset| asset.amount).collect_vec();
     let old_real_price = calc_last_prices(&xs, &config, &env)?;
@@ -743,6 +747,9 @@ fn swap(
     xs[ask_ind] -= swap_result.dy + swap_result.maker_fee + swap_result.share_fee;
 
     let return_amount = swap_result.dy.to_uint(ask_asset_prec)?;
+    if return_amount.to_decimal256(ask_asset_prec)? < config.pool_params.min_trade_size(ask_ind) {
+        return Err(swap_too_small(&config.pool_params, offer_ind));
+    }
     let spread_amount = swap_result.spread_fee.to_uint(ask_asset_prec)?;
     assert_max_spread(
         belief_price,
@@ -755,19 +762,13 @@ fn swap(
     let total_share = query_native_supply(&deps.querier, &config.pair_info.liquidity_token)?
         .to_decimal256(LP_TOKEN_PRECISION)?;
 
-    // Skip very small trade sizes which could significantly mess up the price due to rounding errors,
-    // especially if token precisions are 18.
-    if (swap_result.dy + swap_result.maker_fee + swap_result.share_fee) >= MIN_TRADE_SIZE
-        && offer_asset_dec.amount >= MIN_TRADE_SIZE
-    {
-        let last_price = calc_spot_price(&xs, &config, &env)?;
+    let last_price = calc_spot_price(&xs, &config, &env)?;
 
-        // update_price() works only with internal representation
-        xs[1] *= config.pool_state.price_state.price_scale;
-        config
-            .pool_state
-            .update_price(&config.pool_params, &env, total_share, &xs, last_price)?;
-    }
+    // update_price() works only with internal representation
+    xs[1] *= config.pool_state.price_state.price_scale;
+    config
+        .pool_state
+        .update_price(&config.pool_params, &env, total_share, &xs, last_price)?;
 
     let receiver = to.unwrap_or_else(|| sender.clone());
 
@@ -933,7 +934,7 @@ pub fn migrate(deps: DepsMut, _env: Env, msg: MigrateMsg) -> Result<Response, Co
     match contract_version.contract.as_ref() {
         "astroport-pair-concentrated" => match contract_version.version.as_ref() {
             "4.0.0" | "4.0.1" | "4.1.0" | "4.1.1" | "4.1.2" | "4.2.0" | "4.2.1" | "4.2.2"
-            | "4.3.0" => {}
+            | "4.3.0" | "4.4.0" => {}
             _ => return Err(ContractError::MigrationError {}),
         },
         _ => return Err(ContractError::MigrationError {}),

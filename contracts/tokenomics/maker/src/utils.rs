@@ -26,6 +26,11 @@ pub const MAX_ROUTE_HOPS: usize = 5;
 const PROBE_DIVISORS: [u128; 4] = [1000, 100, 10, 1];
 /// The least a probe may return for its rate to be used: its rounding is then under 0.1%.
 const MIN_PROBE_OUT: u128 = 1_000;
+/// An amount that can't be simulated is retried up to this many times, [`DUST_SCALE_UP`] times
+/// larger each time. If a larger one can be, the amount is below what a pool on the route accepts.
+/// Together they span 1e18, a whole token of 18 decimals from its smallest unit.
+const DUST_ATTEMPTS: usize = 6;
+const DUST_SCALE_UP: Uint128 = Uint128::new(1_000);
 
 pub fn op_assets(op: &SwapOperation) -> (&AssetInfo, &AssetInfo) {
     match op {
@@ -210,8 +215,8 @@ pub fn cooldown_or_none(cooldown: Option<u64>) -> Option<u64> {
 /// than `max_spread` fails its minimum and reverts.
 ///
 /// Returns zero for dust that's too small to price, which the caller skips. A probe that a pool
-/// refuses outright is skipped like one that's too small; only the whole amount failing to
-/// simulate is an error.
+/// refuses outright is skipped like one that's too small. If the whole amount fails to simulate,
+/// it's dust when a larger one doesn't fail, and an error otherwise.
 pub fn minimum_receive(
     querier: &QuerierWrapper,
     router: &str,
@@ -225,30 +230,54 @@ pub fn minimum_receive(
             continue;
         }
 
-        let simulated: StdResult<SimulateSwapOperationsResponse> = querier.query_wasm_smart(
-            router,
-            &RouterQueryMsg::SimulateSwapOperations {
-                offer_amount: probe,
-                operations: route.to_vec(),
-            },
-        );
-        let probe_out = match simulated {
+        let probe_out = match simulate_route(querier, router, route, probe) {
             Ok(probe_out) => probe_out,
             // some pools refuse a tiny offer outright rather than returning zero; a larger
-            // probe may still price the route. If the whole amount can't be simulated, the
-            // swap itself would fail
+            // probe may still price the route
             Err(_) if divisor > 1 => continue,
+            Err(_) if larger_amount_simulates(querier, router, route, amount) => break,
             Err(err) => return Err(err.into()),
         };
-        if probe_out.amount.u128() < MIN_PROBE_OUT {
+        if probe_out.u128() < MIN_PROBE_OUT {
             continue;
         }
 
-        let expected = amount.checked_multiply_ratio(probe_out.amount, probe)?;
+        let expected = amount.checked_multiply_ratio(probe_out, probe)?;
         return Ok(expected * (Decimal::one() - max_spread));
     }
 
     Ok(Uint128::zero())
+}
+
+fn simulate_route(
+    querier: &QuerierWrapper,
+    router: &str,
+    route: &[SwapOperation],
+    offer_amount: Uint128,
+) -> StdResult<Uint128> {
+    querier
+        .query_wasm_smart::<SimulateSwapOperationsResponse>(
+            router,
+            &RouterQueryMsg::SimulateSwapOperations {
+                offer_amount,
+                operations: route.to_vec(),
+            },
+        )
+        .map(|res| res.amount)
+}
+
+fn larger_amount_simulates(
+    querier: &QuerierWrapper,
+    router: &str,
+    route: &[SwapOperation],
+    amount: Uint128,
+) -> bool {
+    std::iter::successors(Some(amount), |amount| {
+        amount.checked_mul(DUST_SCALE_UP).ok()
+    })
+    .skip(1)
+    .take(DUST_ATTEMPTS)
+    .any(|amount| simulate_route(querier, router, route, amount).is_ok())
 }
 
 /// Swaps `offer` along `route` through the router, sending the output to `to` (the Maker if

@@ -1,4 +1,5 @@
 use astroport::cosmwasm_ext::{AbsDiff, DecimalToInteger, IntegerToDecimal};
+use astroport_pcl_common::state::PoolParams;
 use astroport_pcl_common::utils::{
     assert_slippage_tolerance, calc_provide_fee, calc_spot_price, check_assets,
     check_pair_registered,
@@ -260,6 +261,23 @@ pub(crate) fn calculate_shares(
     }
 
     Ok((share.to_uint(LP_TOKEN_PRECISION)?, slippage))
+}
+
+pub(crate) fn swap_too_small(pool_params: &PoolParams, offer_ind: usize) -> ContractError {
+    ContractError::SwapTooSmall {
+        min_offer: pool_params.min_trade_size(offer_ind),
+        min_return: pool_params.min_trade_size(1 ^ offer_ind),
+    }
+}
+
+/// Converts to token units rounding up
+pub(crate) fn to_uint_ceil(amount: Decimal256, precision: u8) -> StdResult<Uint128> {
+    let floor: Uint128 = amount.to_uint(precision)?;
+    if floor.to_decimal256(precision)? < amount {
+        Ok(floor + Uint128::one())
+    } else {
+        Ok(floor)
+    }
 }
 
 #[cfg(test)]

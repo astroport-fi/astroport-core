@@ -857,6 +857,7 @@ fn check_amp_gamma_change() {
         ma_half_time: None,
         allowed_xcp_profit_drop: None,
         xcp_profit_losses_threshold: None,
+        min_trade_size: None,
     });
 
     let err = helper.update_config(&random_user, &action).unwrap_err();
@@ -1394,7 +1395,7 @@ fn check_correct_fee_share() {
         .last_price;
     assert_eq!(
         last_price,
-        Decimal256::from_str("1.00000012189799475").unwrap()
+        Decimal256::from_str("1.000000121865207133").unwrap()
     );
 
     helper
@@ -1413,7 +1414,7 @@ fn check_correct_fee_share() {
         .last_price;
     assert_eq!(
         last_price,
-        Decimal256::from_str("1.000025476507856498").unwrap()
+        Decimal256::from_str("1.0000254765078565").unwrap()
     );
 
     // Disable fee share

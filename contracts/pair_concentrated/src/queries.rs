@@ -24,7 +24,10 @@ use astroport_pcl_common::{calc_d, get_xcp};
 use crate::contract::LP_TOKEN_PRECISION;
 use crate::error::ContractError;
 use crate::state::{BALANCES, CONFIG, OBSERVATIONS};
-use crate::utils::{calculate_shares, get_assets_with_precision, pool_info, query_pools};
+use crate::utils::{
+    calculate_shares, get_assets_with_precision, pool_info, query_pools, swap_too_small,
+    to_uint_ceil,
+};
 
 /// Exposes all the queries available in the contract.
 ///
@@ -181,6 +184,9 @@ pub fn query_simulation(
     let ask_asset_prec = precisions.get_precision(&pools[ask_ind].info)?;
 
     before_swap_check(&pools, offer_asset_dec.amount)?;
+    if offer_asset_dec.amount < config.pool_params.min_trade_size(offer_ind) {
+        return Err(swap_too_small(&config.pool_params, offer_ind));
+    }
 
     let xs = pools.iter().map(|asset| asset.amount).collect_vec();
 
@@ -210,8 +216,13 @@ pub fn query_simulation(
         share_fee_share,
     )?;
 
+    let return_amount = swap_result.dy.to_uint(ask_asset_prec)?;
+    if return_amount.to_decimal256(ask_asset_prec)? < config.pool_params.min_trade_size(ask_ind) {
+        return Err(swap_too_small(&config.pool_params, offer_ind));
+    }
+
     Ok(SimulationResponse {
-        return_amount: swap_result.dy.to_uint(ask_asset_prec)?,
+        return_amount,
         spread_amount: swap_result.spread_fee.to_uint(ask_asset_prec)?,
         commission_amount: swap_result.total_fee.to_uint(ask_asset_prec)?,
     })
@@ -237,12 +248,37 @@ pub fn query_reverse_simulation(
     let offer_ind = 1 - ask_ind;
     let offer_asset_prec = precisions.get_precision(&pools[offer_ind].info)?;
 
+    if ask_asset_dec.amount < config.pool_params.min_trade_size(ask_ind) {
+        return Err(swap_too_small(&config.pool_params, offer_ind));
+    }
+
     let xs = pools.iter().map(|asset| asset.amount).collect_vec();
     let (offer_amount, spread_amount, commission_amount) =
         compute_offer_amount(&xs, ask_asset_dec.amount, ask_ind, &config, &env)?;
 
+    let offer_amount = to_uint_ceil(offer_amount, offer_asset_prec)?;
+    let offer_amount_dec = offer_amount.to_decimal256(offer_asset_prec)?;
+    if offer_amount_dec < config.pool_params.min_trade_size(offer_ind) {
+        return Err(swap_too_small(&config.pool_params, offer_ind));
+    }
+
+    let return_amount = compute_swap(
+        &xs,
+        offer_amount_dec,
+        ask_ind,
+        &config,
+        &env,
+        Decimal256::zero(),
+        Decimal256::zero(),
+    )?
+    .dy
+    .to_uint(ask_asset_prec)?;
+    if return_amount.to_decimal256(ask_asset_prec)? < config.pool_params.min_trade_size(ask_ind) {
+        return Err(swap_too_small(&config.pool_params, offer_ind));
+    }
+
     Ok(ReverseSimulationResponse {
-        offer_amount: offer_amount.to_uint(offer_asset_prec)?,
+        offer_amount,
         spread_amount: spread_amount.to_uint(offer_asset_prec)?,
         commission_amount: commission_amount.to_uint(offer_asset_prec)?,
     })

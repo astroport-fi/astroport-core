@@ -20,6 +20,12 @@ impl SignedDecimal256 {
     pub fn new(val: Decimal256, neg: bool) -> Self {
         Self { val, neg }
     }
+    pub fn abs(&self) -> Decimal256 {
+        self.val
+    }
+    pub fn is_negative(&self) -> bool {
+        self.neg
+    }
     pub fn pow(&self, exp: u32) -> Self {
         if self.val.is_zero() {
             Self::from(Decimal256::zero())
