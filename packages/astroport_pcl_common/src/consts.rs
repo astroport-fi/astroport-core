@@ -60,14 +60,10 @@ pub const MIN_AMP_CHANGING_TIME: u64 = 86400;
 /// The maximum allowed change of Amplifier or Gamma (1000%).
 pub const MAX_CHANGE: Decimal = Decimal::raw(1e19 as u128);
 
-/// Minimum allowed xCP profit real drop
-pub const MIN_ALLOWED_XCP_PROFIT_DROP: Decimal = Decimal::zero();
-/// Maximum allowed xCP profit real drop (1e-6)
-pub const MAX_ALLOWED_XCP_PROFIT_DROP: Decimal = Decimal::raw(1000000000000);
-/// Minimum allowed cumulative xCP profit real drop threshold
-pub const MIN_XCP_PROFIT_THRESHOLD: Decimal = Decimal::zero();
-/// Maximum allowed cumulative xCP profit real drop threshold (1e-4)
-pub const MAX_XCP_PROFIT_THRESHOLD: Decimal = Decimal::raw(100000000000000);
+pub const REPEG_PROFIT_FLOOR_MIN: Decimal = Decimal::zero();
+pub const REPEG_PROFIT_FLOOR_MAX: Decimal = Decimal::one();
+/// 0.5. The pool may spend at most half of its accumulated profit on repegging.
+pub const DEFAULT_REPEG_PROFIT_FLOOR: Decimal = Decimal::raw(500000000000000000);
 /// The lowest value a pool can set as its minimum trade size (1e-18)
 pub const MIN_TRADE_SIZE_LOWER_LIMIT: Decimal = Decimal::raw(1);
 /// The highest value a pool can set as its minimum trade size (1.0)

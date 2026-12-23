@@ -238,6 +238,12 @@ pub(crate) fn calculate_shares(
 
     // If deposit doesn't diverge too much from the balanced share, we don't update the price
     if assets_diff[0] >= MIN_TRADE_SIZE && assets_diff[1] >= MIN_TRADE_SIZE {
+        let mut old_xp = pools.iter().map(|a| a.amount).collect_vec();
+        old_xp[1] *= config.pool_state.price_state.price_scale;
+        config
+            .pool_state
+            .sync_profit_after_ramp(env, total_share, &old_xp)?;
+
         slippage = assert_slippage_tolerance(
             &deposits,
             share,

@@ -55,8 +55,6 @@ pub fn common_pcl_params() -> ConcentratedPoolParamsSaleTax {
             ma_half_time: 600,
             track_asset_balances: None,
             fee_share: None,
-            allowed_xcp_profit_drop: None,
-            xcp_profit_losses_threshold: None,
         },
         tax_config_admin: "addr0000".to_string(),
         tax_configs: TaxConfigs::from(vec![]),
@@ -77,8 +75,6 @@ pub fn common_pcl_params_uusdc_tax() -> ConcentratedPoolParamsSaleTax {
             ma_half_time: 600,
             track_asset_balances: None,
             fee_share: None,
-            allowed_xcp_profit_drop: None,
-            xcp_profit_losses_threshold: None,
         },
         tax_config_admin: "tax_admin".to_string(),
         // adds 5% tax on uusdc to addr0000

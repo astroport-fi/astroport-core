@@ -18,10 +18,7 @@ use astroport::tokenfactory_tracker::{
     ConfigResponse as TrackerConfigResponse, QueryMsg as TrackerQueryMsg,
 };
 use astroport_pair_concentrated::error::ContractError;
-use astroport_pcl_common::consts::{
-    AMP_MAX, AMP_MIN, MAX_ALLOWED_XCP_PROFIT_DROP, MAX_XCP_PROFIT_THRESHOLD, MA_HALF_TIME_LIMITS,
-    MIN_ALLOWED_XCP_PROFIT_DROP, MIN_XCP_PROFIT_THRESHOLD,
-};
+use astroport_pcl_common::consts::{AMP_MAX, AMP_MIN, MA_HALF_TIME_LIMITS};
 use astroport_pcl_common::error::PclError;
 
 use astroport_test::coins::TestCoin;
@@ -155,40 +152,6 @@ fn check_wrong_initialization() {
     assert_eq!(
         err.root_cause().to_string(),
         "Generic error: Initial price scale can not be zero",
-    );
-
-    let mut wrong_params = params.clone();
-    wrong_params.allowed_xcp_profit_drop = Some(Decimal::one());
-    let err = Helper::new(
-        &owner,
-        vec![TestCoin::native("uluna"), TestCoin::cw20("ASTRO")],
-        wrong_params,
-    )
-    .unwrap_err();
-    assert_eq!(
-        ContractError::PclError(PclError::IncorrectPoolParam(
-            "allowed_xcp_profit_drop".to_string(),
-            MIN_ALLOWED_XCP_PROFIT_DROP.to_string(),
-            MAX_ALLOWED_XCP_PROFIT_DROP.to_string()
-        )),
-        err.downcast().unwrap(),
-    );
-
-    let mut wrong_params = params.clone();
-    wrong_params.xcp_profit_losses_threshold = Some(Decimal::one());
-    let err = Helper::new(
-        &owner,
-        vec![TestCoin::native("uluna"), TestCoin::cw20("ASTRO")],
-        wrong_params,
-    )
-    .unwrap_err();
-    assert_eq!(
-        ContractError::PclError(PclError::IncorrectPoolParam(
-            "xcp_profit_losses_threshold".to_string(),
-            MIN_XCP_PROFIT_THRESHOLD.to_string(),
-            MAX_XCP_PROFIT_THRESHOLD.to_string()
-        )),
-        err.downcast().unwrap(),
     );
 
     // check instantiation with valid params
@@ -907,8 +870,7 @@ fn check_amp_gamma_change() {
         repeg_profit_threshold: None,
         min_price_scale_delta: None,
         ma_half_time: None,
-        allowed_xcp_profit_drop: None,
-        xcp_profit_losses_threshold: None,
+        repeg_profit_floor: None,
         min_trade_size: None,
     });
 
@@ -1794,8 +1756,7 @@ fn check_min_trade_size_per_pool() {
             repeg_profit_threshold: None,
             min_price_scale_delta: None,
             ma_half_time: None,
-            allowed_xcp_profit_drop: None,
-            xcp_profit_losses_threshold: None,
+            repeg_profit_floor: None,
             min_trade_size: Some(sizes.map(|size| Decimal::from_str(size).unwrap())),
         });
         helper.update_config(&owner, &action)
@@ -2123,8 +2084,6 @@ fn check_lsd_swaps_with_price_update() {
         ma_half_time: 600,
         track_asset_balances: None,
         fee_share: None,
-        allowed_xcp_profit_drop: None,
-        xcp_profit_losses_threshold: None,
     };
     let mut helper = Helper::new(&owner, test_coins.clone(), params).unwrap();
 
@@ -2650,4 +2609,322 @@ fn exit_only_withholds_one_asset() {
         err.downcast::<ContractError>().unwrap(),
         ContractError::ExitOnly {}
     );
+}
+
+#[test]
+fn swaps_after_ramp_and_repeg_profit_floor() {
+    let owner = Addr::unchecked("owner");
+
+    let test_coins = vec![TestCoin::native("uluna"), TestCoin::cw20("USDC")];
+
+    let params = ConcentratedPoolParams {
+        amp: f64_to_dec(10f64),
+        gamma: f64_to_dec(0.00018125),
+        mid_fee: f64_to_dec(0.0026),
+        out_fee: f64_to_dec(0.0045),
+        fee_gamma: f64_to_dec(0.00023),
+        repeg_profit_threshold: f64_to_dec(0.000002),
+        min_price_scale_delta: f64_to_dec(0.000146),
+        price_scale: Decimal::one(),
+        ma_half_time: 600,
+        track_asset_balances: None,
+        fee_share: None,
+    };
+    let mut helper = Helper::new(&owner, test_coins.clone(), params).unwrap();
+
+    // The parameter starts with the original one half
+    let config = helper.query_config().unwrap();
+    assert_eq!(
+        config.pool_params.repeg_profit_floor,
+        f64_to_dec::<Decimal>(0.5)
+    );
+
+    let assets = vec![
+        helper.assets[&test_coins[0]].with_balance(1_000_000_000000u128),
+        helper.assets[&test_coins[1]].with_balance(1_000_000_000000u128),
+    ];
+    helper.provide_liquidity(&owner, &assets).unwrap();
+
+    // Push the pool far off its price scale so that gamma matters
+    let user = Addr::unchecked("user");
+    let offer_asset = helper.assets[&test_coins[0]].with_balance(150_000_000000u128);
+    helper.give_me_money(&[offer_asset.clone()], &user);
+    helper
+        .swap(&user, &offer_asset, Some(f64_to_dec(0.5)))
+        .unwrap();
+
+    // Trade back and forth around the new price so that the pool earns fees
+    let there = helper.assets[&test_coins[0]].with_balance(20_000_000000u128);
+    let back = helper.assets[&test_coins[1]].with_balance(20_000_000000u128);
+    helper.give_me_money(
+        &[helper.assets[&test_coins[0]].with_balance(200_000_000000u128)],
+        &user,
+    );
+    for _ in 0..10 {
+        helper.app.next_block(600);
+        helper.swap(&user, &there, Some(f64_to_dec(0.5))).unwrap();
+        helper.swap(&user, &back, Some(f64_to_dec(0.5))).unwrap();
+    }
+
+    helper.app.next_block(86400);
+
+    // Ramp gamma down
+    let future_time = helper.app.block_info().time.seconds() + 100_000;
+    let action = ConcentratedPoolUpdateParams::Promote(PromoteParams {
+        next_amp: f64_to_dec(10f64),
+        next_gamma: f64_to_dec(0.000145),
+        future_time,
+    });
+    helper.update_config(&owner, &action).unwrap();
+
+    // The pool is touched in the middle of the ramp and then left alone until the ramp is over
+    helper.app.next_block(50_000);
+    let small_offer = helper.assets[&test_coins[0]].with_balance(1_000000u128);
+    helper.give_me_money(
+        &[helper.assets[&test_coins[0]].with_balance(100_000000u128)],
+        &user,
+    );
+    helper
+        .swap(&user, &small_offer, Some(f64_to_dec(0.5)))
+        .unwrap();
+    let mid_ramp_profit_real = helper
+        .query_config()
+        .unwrap()
+        .pool_state
+        .price_state
+        .xcp_profit_real;
+
+    helper.app.next_block(100_000);
+
+    let dust = helper.assets[&test_coins[0]].with_balance(9u128);
+    let err = helper
+        .swap(&user, &dust, Some(f64_to_dec(0.5)))
+        .unwrap_err();
+    assert!(matches!(
+        err.downcast().unwrap(),
+        ContractError::SwapTooSmall { .. }
+    ));
+
+    // The ramp took more than a tiny swap earns, still the swap passes
+    helper
+        .swap(&user, &small_offer, Some(f64_to_dec(0.5)))
+        .unwrap();
+    let config = helper.query_config().unwrap();
+    assert!(config.pool_state.price_state.xcp_profit_real < mid_ramp_profit_real);
+    assert!(config.pool_state.price_state.last_price_update >= future_time);
+
+    // and so do the next ones
+    helper.app.next_block(6);
+    helper
+        .swap(&user, &small_offer, Some(f64_to_dec(0.5)))
+        .unwrap();
+
+    // Only the owner can change the floor
+    let action = ConcentratedPoolUpdateParams::Update(UpdatePoolParams {
+        mid_fee: None,
+        out_fee: None,
+        fee_gamma: None,
+        repeg_profit_threshold: None,
+        min_price_scale_delta: None,
+        ma_half_time: None,
+        min_trade_size: None,
+        repeg_profit_floor: Some(f64_to_dec(0.25)),
+    });
+    let err = helper.update_config(&user, &action).unwrap_err();
+    assert_eq!(ContractError::Unauthorized {}, err.downcast().unwrap());
+    let floor: Decimal = helper
+        .app
+        .wrap()
+        .query_wasm_smart(&helper.pair_addr, &QueryMsg::RepegProfitFloor {})
+        .unwrap();
+    assert_eq!(floor, f64_to_dec::<Decimal>(0.5));
+    helper.update_config(&owner, &action).unwrap();
+    let floor: Decimal = helper
+        .app
+        .wrap()
+        .query_wasm_smart(&helper.pair_addr, &QueryMsg::RepegProfitFloor {})
+        .unwrap();
+    assert_eq!(floor, f64_to_dec::<Decimal>(0.25));
+    let config = helper.query_config().unwrap();
+    assert_eq!(
+        config.pool_params.repeg_profit_floor,
+        f64_to_dec::<Decimal>(0.25)
+    );
+
+    // The pool keeps working, repegs with the new budget and never spends LP profit below the floor
+    let price_scale_before = config.pool_state.price_state.price_scale;
+    for _ in 0..20 {
+        helper.app.next_block(600);
+        helper
+            .swap(&user, &small_offer, Some(f64_to_dec(0.5)))
+            .unwrap();
+        let price_state = helper.query_config().unwrap().pool_state.price_state;
+        let floor = Decimal256::one()
+            + (price_state.xcp_profit - Decimal256::one()) * f64_to_dec::<Decimal256>(0.25);
+        assert!(price_state.xcp_profit_real > floor);
+    }
+    let price_state = helper.query_config().unwrap().pool_state.price_state;
+    assert_ne!(price_state.price_scale, price_scale_before);
+}
+
+#[test]
+fn withdraw_after_ramp_keeps_profits_in_sync() {
+    let owner = Addr::unchecked("owner");
+
+    let test_coins = vec![TestCoin::native("uluna"), TestCoin::cw20("USDC")];
+
+    let params = ConcentratedPoolParams {
+        amp: f64_to_dec(10f64),
+        gamma: f64_to_dec(0.00018125),
+        mid_fee: f64_to_dec(0.0026),
+        out_fee: f64_to_dec(0.0045),
+        fee_gamma: f64_to_dec(0.00023),
+        repeg_profit_threshold: f64_to_dec(0.000002),
+        min_price_scale_delta: f64_to_dec(0.000146),
+        price_scale: Decimal::one(),
+        ma_half_time: 600,
+        track_asset_balances: None,
+        fee_share: None,
+    };
+    let mut helper = Helper::new(&owner, test_coins.clone(), params).unwrap();
+
+    let assets = vec![
+        helper.assets[&test_coins[0]].with_balance(1_000_000_000000u128),
+        helper.assets[&test_coins[1]].with_balance(1_000_000_000000u128),
+    ];
+    helper.provide_liquidity(&owner, &assets).unwrap();
+
+    let user = Addr::unchecked("user");
+    let offer_asset = helper.assets[&test_coins[0]].with_balance(400_000_000000u128);
+    helper.give_me_money(&[offer_asset.clone()], &user);
+    helper
+        .swap(&user, &offer_asset, Some(f64_to_dec(0.5)))
+        .unwrap();
+
+    helper.app.next_block(86400);
+
+    let future_time = helper.app.block_info().time.seconds() + 100_000;
+    let action = ConcentratedPoolUpdateParams::Promote(PromoteParams {
+        next_amp: f64_to_dec(10f64),
+        next_gamma: f64_to_dec(0.000145),
+        future_time,
+    });
+    helper.update_config(&owner, &action).unwrap();
+
+    // Nobody touches the pool until the ramp is over, then an LP withdraws first
+    helper.app.next_block(150_000);
+    let before = helper.query_config().unwrap().pool_state.price_state;
+    helper.withdraw_liquidity(&owner, 1_000000, vec![]).unwrap();
+    let after = helper.query_config().unwrap().pool_state.price_state;
+
+    // The ramp took a part of the real profit and xcp_profit moved by the same factor
+    assert!(after.xcp_profit_real < before.xcp_profit_real);
+    let real_ratio = after.xcp_profit_real / before.xcp_profit_real;
+    let ratio = after.xcp_profit / before.xcp_profit;
+    let diff = if ratio > real_ratio {
+        ratio - real_ratio
+    } else {
+        real_ratio - ratio
+    };
+    assert!(
+        diff < f64_to_dec::<Decimal256>(1e-12),
+        "{ratio} {real_ratio}"
+    );
+
+    // Swaps work right after
+    let small_offer = helper.assets[&test_coins[0]].with_balance(1_000000u128);
+    helper.give_me_money(
+        &[helper.assets[&test_coins[0]].with_balance(10_000000u128)],
+        &user,
+    );
+    helper
+        .swap(&user, &small_offer, Some(f64_to_dec(0.5)))
+        .unwrap();
+}
+
+#[test]
+fn provide_after_ramp_takes_new_baseline() {
+    let owner = Addr::unchecked("owner");
+
+    let test_coins = vec![TestCoin::native("uluna"), TestCoin::cw20("USDC")];
+
+    let params = ConcentratedPoolParams {
+        amp: f64_to_dec(10f64),
+        gamma: f64_to_dec(0.00018125),
+        mid_fee: f64_to_dec(0.0026),
+        out_fee: f64_to_dec(0.0045),
+        fee_gamma: f64_to_dec(0.00023),
+        repeg_profit_threshold: f64_to_dec(0.000002),
+        min_price_scale_delta: f64_to_dec(0.000146),
+        price_scale: Decimal::one(),
+        ma_half_time: 600,
+        track_asset_balances: None,
+        fee_share: None,
+    };
+    let mut helper = Helper::new(&owner, test_coins.clone(), params).unwrap();
+
+    let assets = vec![
+        helper.assets[&test_coins[0]].with_balance(1_000_000_000000u128),
+        helper.assets[&test_coins[1]].with_balance(1_000_000_000000u128),
+    ];
+    helper.provide_liquidity(&owner, &assets).unwrap();
+
+    let user = Addr::unchecked("user");
+    let offer_asset = helper.assets[&test_coins[0]].with_balance(400_000_000000u128);
+    helper.give_me_money(&[offer_asset.clone()], &user);
+    helper
+        .swap(&user, &offer_asset, Some(f64_to_dec(0.5)))
+        .unwrap();
+
+    helper.app.next_block(86400);
+
+    let future_time = helper.app.block_info().time.seconds() + 100_000;
+    let action = ConcentratedPoolUpdateParams::Promote(PromoteParams {
+        next_amp: f64_to_dec(10f64),
+        next_gamma: f64_to_dec(0.000145),
+        future_time,
+    });
+    helper.update_config(&owner, &action).unwrap();
+
+    // Nobody touches the pool until the ramp is over
+    helper.app.next_block(150_000);
+    let before = helper.query_config().unwrap().pool_state.price_state;
+
+    let config = helper.query_config().unwrap();
+    assert!(config.pool_state.future_time > before.last_price_update);
+
+    // An imbalanced provide is the first action after the ramp: it passes although the ramp
+    // took a part of the profit, and closes the window
+    let imbalanced = vec![
+        helper.assets[&test_coins[0]].with_balance(100_000000u128),
+        helper.assets[&test_coins[1]].with_balance(1_000_000000u128),
+    ];
+    helper.give_me_money(&imbalanced, &user);
+    helper.provide_liquidity(&user, &imbalanced).unwrap();
+    let after = helper.query_config().unwrap().pool_state.price_state;
+    assert!(after.xcp_profit_real < before.xcp_profit_real);
+    assert!(after.last_price_update >= config.pool_state.future_time);
+}
+
+#[test]
+fn update_messages_without_floor_are_accepted() {
+    let action: ConcentratedPoolUpdateParams =
+        cosmwasm_std::from_json(br#"{"update":{"mid_fee":"0.002"}}"#).unwrap();
+    assert!(matches!(
+        action,
+        ConcentratedPoolUpdateParams::Update(UpdatePoolParams {
+            repeg_profit_floor: None,
+            ..
+        })
+    ));
+
+    let action: ConcentratedPoolUpdateParams =
+        cosmwasm_std::from_json(br#"{"update":{"repeg_profit_floor":"0.25"}}"#).unwrap();
+    assert!(matches!(
+        action,
+        ConcentratedPoolUpdateParams::Update(UpdatePoolParams {
+            repeg_profit_floor: Some(_),
+            ..
+        })
+    ));
 }

@@ -38,10 +38,6 @@ pub struct ConcentratedPoolParams {
     pub track_asset_balances: Option<bool>,
     /// The config for swap fee sharing
     pub fee_share: Option<FeeShareConfig>,
-    /// Allowed xCP profit real drop per each PCL repeg try
-    pub allowed_xcp_profit_drop: Option<Decimal>,
-    /// Total allowed xCP profit loss i.e. cap for `price_state.xcp_profit_losses`
-    pub xcp_profit_losses_threshold: Option<Decimal>,
 }
 
 /// This structure holds concentrated pool parameters which can be changed immediately.
@@ -53,10 +49,11 @@ pub struct UpdatePoolParams {
     pub repeg_profit_threshold: Option<Decimal>,
     pub min_price_scale_delta: Option<Decimal>,
     pub ma_half_time: Option<u64>,
-    pub allowed_xcp_profit_drop: Option<Decimal>,
-    pub xcp_profit_losses_threshold: Option<Decimal>,
     /// The smallest swap offer and return the pool accepts, per pool asset and in the pool assets order
     pub min_trade_size: Option<[Decimal; 2]>,
+    /// Share of the pool's accumulated profit which repegging must leave to LPs.
+    /// 0.5 is the default.
+    pub repeg_profit_floor: Option<Decimal>,
 }
 
 /// Amp and gamma should be changed gradually. This structure holds all necessary parameters.
@@ -153,6 +150,9 @@ pub enum QueryMsg {
     /// Query LP token virtual price
     #[returns(Decimal256)]
     LpPrice {},
+    /// Returns the share of accumulated profit which repegging must leave to LPs
+    #[returns(Decimal)]
+    RepegProfitFloor {},
     /// Returns the balance of the specified asset that was in the pool just preceding the moment
     /// of the specified block height creation.
     #[returns(Option<Uint128>)]

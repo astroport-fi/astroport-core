@@ -222,8 +222,6 @@ impl Pcl {
             ma_half_time: 600,
             track_asset_balances: Some(true),
             fee_share: None,
-            allowed_xcp_profit_drop: None,
-            xcp_profit_losses_threshold: None,
         };
         let asset_infos = vec![native_asset_info(X.into()), native_asset_info(Y.into())];
         app.execute_contract(

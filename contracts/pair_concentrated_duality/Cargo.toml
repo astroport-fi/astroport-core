@@ -1,6 +1,6 @@
 [package]
 name = "astroport-pair-concentrated-duality"
-version = "4.3.3"
+version = "4.3.4"
 authors = ["Astroport"]
 edition = "2021"
 description = "The Astroport concentrated liquidity pair with Duality orderbook integration"
@@ -36,7 +36,7 @@ cw-utils = { workspace = true }
 cw2 = { workspace = true }
 
 astroport = { path = "../../packages/astroport", version = "5.9", features = ["duality"] }
-astroport-pcl-common = { path = "../../packages/astroport_pcl_common", version = "2" }
+astroport-pcl-common = { path = "../../packages/astroport_pcl_common", version = "2.4" }
 
 serde = { version = "1.0.203", features = ["derive"] }
 semver = "1.0"

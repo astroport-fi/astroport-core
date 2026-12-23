@@ -1,6 +1,6 @@
 {
   "contract_name": "astroport-pair-concentrated-sale-tax",
-  "contract_version": "4.2.2",
+  "contract_version": "4.2.3",
   "idl_version": "1.0.0",
   "instantiate": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -710,6 +710,20 @@
         ],
         "properties": {
           "lp_price": {
+            "type": "object",
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      {
+        "description": "Returns the share of accumulated profit which repegging must leave to LPs",
+        "type": "object",
+        "required": [
+          "repeg_profit_floor"
+        ],
+        "properties": {
+          "repeg_profit_floor": {
             "type": "object",
             "additionalProperties": false
           }
@@ -1443,6 +1457,12 @@
           "type": "string"
         }
       }
+    },
+    "repeg_profit_floor": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "Decimal",
+      "description": "A fixed-point decimal value with 18 fractional digits, i.e. Decimal(1_000_000_000_000_000_000) == 1.0\n\nThe greatest possible value that can be represented is 340282366920938463463.374607431768211455 (which is (2^128 - 1) / 10^18)",
+      "type": "string"
     },
     "reverse_simulation": {
       "$schema": "http://json-schema.org/draft-07/schema#",
