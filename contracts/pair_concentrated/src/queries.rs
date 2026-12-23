@@ -96,6 +96,9 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> StdResult<Binary> {
         QueryMsg::Config {} => to_json_binary(&query_config(deps, env)?),
         QueryMsg::LpPrice {} => to_json_binary(&query_lp_price(deps, env)?),
         QueryMsg::ComputeD {} => to_json_binary(&query_compute_d(deps, env)?),
+        QueryMsg::RepegProfitFloor {} => {
+            to_json_binary(&CONFIG.load(deps.storage)?.pool_params.repeg_profit_floor)
+        }
         QueryMsg::AssetBalanceAt {
             asset_info,
             block_height,

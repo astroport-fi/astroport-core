@@ -353,8 +353,6 @@ impl Suite {
             ma_half_time: 600,
             track_asset_balances: None,
             fee_share: None,
-            allowed_xcp_profit_drop: None,
-            xcp_profit_losses_threshold: None,
         };
         let pair = self.create_pair(
             PairType::Custom("concentrated".to_string()),

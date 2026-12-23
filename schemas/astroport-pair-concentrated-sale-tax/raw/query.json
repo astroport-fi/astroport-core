@@ -174,6 +174,20 @@
       "additionalProperties": false
     },
     {
+      "description": "Returns the share of accumulated profit which repegging must leave to LPs",
+      "type": "object",
+      "required": [
+        "repeg_profit_floor"
+      ],
+      "properties": {
+        "repeg_profit_floor": {
+          "type": "object",
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    {
       "description": "Returns the balance of the specified asset that was in the pool just preceding the moment of the specified block height creation.",
       "type": "object",
       "required": [

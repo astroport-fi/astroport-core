@@ -34,6 +34,7 @@ use astroport::token_factory::{
 };
 use astroport::tokenfactory_tracker;
 use astroport_circular_buffer::BufferManager;
+use astroport_pcl_common::migration::migrate_legacy_config;
 use astroport_pcl_common::state::{
     AmpGamma, Config, PoolParams, PoolState, Precisions, PriceState,
 };
@@ -107,9 +108,8 @@ pub fn instantiate(
         repeg_profit_threshold: Some(params.repeg_profit_threshold),
         min_price_scale_delta: Some(params.min_price_scale_delta),
         ma_half_time: Some(params.ma_half_time),
-        allowed_xcp_profit_drop: params.allowed_xcp_profit_drop,
-        xcp_profit_losses_threshold: params.xcp_profit_losses_threshold,
         min_trade_size: None,
+        repeg_profit_floor: None,
     })?;
 
     let pool_state = PoolState {
@@ -124,7 +124,7 @@ pub fn instantiate(
             last_price_update: env.block.time.seconds(),
             xcp_profit: Decimal256::zero(),
             xcp_profit_real: Decimal256::zero(),
-            xcp_profit_losses: Decimal256::zero(),
+            xcp_profit_base: None,
         },
     };
 
@@ -716,6 +716,7 @@ fn swap(
     }
 
     let mut xs = pools.iter().map(|asset| asset.amount).collect_vec();
+    let xs_before = [xs[0], xs[1] * config.pool_state.price_state.price_scale];
     let old_real_price = calc_last_prices(&xs, &config, &env)?;
 
     // Get fee info from the factory
@@ -763,6 +764,10 @@ fn swap(
         .to_decimal256(LP_TOKEN_PRECISION)?;
 
     let last_price = calc_spot_price(&xs, &config, &env)?;
+
+    config
+        .pool_state
+        .sync_profit_after_ramp(&env, total_share, &xs_before)?;
 
     // update_price() works only with internal representation
     xs[1] *= config.pool_state.price_state.price_scale;
@@ -933,8 +938,9 @@ pub fn migrate(deps: DepsMut, _env: Env, msg: MigrateMsg) -> Result<Response, Co
 
     match contract_version.contract.as_ref() {
         "astroport-pair-concentrated" => match contract_version.version.as_ref() {
-            "4.0.0" | "4.0.1" | "4.1.0" | "4.1.1" | "4.1.2" | "4.2.0" | "4.2.1" | "4.2.2"
-            | "4.3.0" | "4.4.0" => {}
+            "4.0.0" | "4.0.1" | "4.0.2" | "4.1.0" | "4.1.1" | "4.1.2" | "4.2.0" | "4.2.1"
+            | "4.2.2" | "4.3.0" | "4.4.0" => migrate_legacy_config(deps.storage)?,
+            "4.5.0" => {}
             _ => return Err(ContractError::MigrationError {}),
         },
         _ => return Err(ContractError::MigrationError {}),

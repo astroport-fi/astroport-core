@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use astroport::factory::PairType;
 use astroport::pair_concentrated_duality::MigrateMsg;
+use astroport_pcl_common::migration::migrate_legacy_config;
 use astroport_pcl_common::state::Config;
 
 use crate::instantiate::{CONTRACT_NAME, CONTRACT_VERSION};
@@ -37,6 +38,7 @@ pub fn migrate(deps: DepsMut, _env: Env, msg: MigrateMsg) -> StdResult<Response>
                 ))
             );
 
+            migrate_legacy_config(deps.storage)?;
             let mut config: Config = Item::new("config").load(deps.storage)?;
             let ob_state = OrderbookState::new(deps.api, orderbook_config)?;
             config.pair_info.pair_type =
@@ -56,6 +58,7 @@ pub fn migrate(deps: DepsMut, _env: Env, msg: MigrateMsg) -> StdResult<Response>
 
             match stored_info.version.as_str() {
                 "4.3.0" | "4.3.1" | "4.3.2" => {
+                    migrate_legacy_config(deps.storage)?;
                     let mut ob_state = OrderbookState::load(deps.storage)?;
                     ensure!(
                         !ob_state.enabled,

@@ -69,6 +69,9 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> Result<Binary, ContractErro
         QueryMsg::Config {} => Ok(to_json_binary(&query_config(deps, env)?)?),
         QueryMsg::LpPrice {} => Ok(to_json_binary(&query_lp_price(deps, env)?)?),
         QueryMsg::ComputeD {} => Ok(to_json_binary(&query_compute_d(deps, env)?)?),
+        QueryMsg::RepegProfitFloor {} => Ok(to_json_binary(
+            &CONFIG.load(deps.storage)?.pool_params.repeg_profit_floor,
+        )?),
         QueryMsg::AssetBalanceAt { .. } => {
             unimplemented!("PCL for Duality doesn't support balances tracking")
         }
