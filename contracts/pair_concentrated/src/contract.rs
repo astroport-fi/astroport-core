@@ -791,6 +791,9 @@ fn swap(
     xs[ask_ind] -= swap_result.dy + swap_result.maker_fee;
 
     let return_amount = swap_result.dy.to_uint(ask_asset_prec)?;
+    if return_amount.to_decimal256(ask_asset_prec)? < MIN_TRADE_SIZE {
+        return Err(ContractError::SwapTooSmall {});
+    }
     let spread_amount = swap_result.spread_fee.to_uint(ask_asset_prec)?;
     assert_max_spread(
         belief_price,
@@ -802,10 +805,6 @@ fn swap(
 
     let total_share = query_supply(&deps.querier, &config.pair_info.liquidity_token)?
         .to_decimal256(LP_TOKEN_PRECISION)?;
-
-    if swap_result.dy + swap_result.maker_fee < MIN_TRADE_SIZE {
-        return Err(ContractError::SwapTooSmall {});
-    }
 
     let last_price = calc_spot_price(&xs, &config, &env)?;
 

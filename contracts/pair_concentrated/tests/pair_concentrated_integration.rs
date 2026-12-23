@@ -450,7 +450,7 @@ fn swap_different_precisions() {
             None,
         )
         .unwrap();
-    assert_eq!(reverse_sim_resp.offer_amount.u128(), 10019003);
+    assert_eq!(reverse_sim_resp.offer_amount.u128(), 10019004);
     assert_eq!(reverse_sim_resp.commission_amount.u128(), 45084);
     assert_eq!(reverse_sim_resp.spread_amount.u128(), 125);
 
@@ -502,7 +502,7 @@ fn check_reverse_swap() {
             None,
         )
         .unwrap();
-    assert_eq!(reverse_sim_resp.offer_amount.u128(), 50000220879u128); // as it is hard to predict dynamic fees reverse swap is not exact
+    assert_eq!(reverse_sim_resp.offer_amount.u128(), 50000220880u128); // as it is hard to predict dynamic fees reverse swap is not exact
     assert_eq!(reverse_sim_resp.commission_amount.u128(), 151_913981);
     assert_eq!(reverse_sim_resp.spread_amount.u128(), 16241_558397);
 }
@@ -1475,6 +1475,95 @@ fn provide_withdraw_slippage() {
 }
 
 #[test]
+fn simulations_agree_with_swaps_at_minimum_size() {
+    let owner = Addr::unchecked("owner");
+    let test_coins = vec![TestCoin::native("uusd"), TestCoin::native("uluna")];
+    let params = ConcentratedPoolParams {
+        price_scale: f64_to_dec(1f64),
+        amp: f64_to_dec(10f64),
+        gamma: f64_to_dec(0.000145),
+        mid_fee: f64_to_dec(0.0026),
+        out_fee: f64_to_dec(0.0045),
+        fee_gamma: f64_to_dec(0.00023),
+        repeg_profit_threshold: f64_to_dec(0.000002),
+        min_price_scale_delta: f64_to_dec(0.000146),
+        ma_half_time: 600,
+        track_asset_balances: None,
+    };
+    let mut helper = Helper::new(&owner, test_coins.clone(), params).unwrap();
+    let assets = [&test_coins[0], &test_coins[1]].map(|coin| helper.assets[coin].clone());
+    helper
+        .provide_liquidity(
+            &owner,
+            &[
+                assets[0].with_balance(100_000000u128),
+                assets[1].with_balance(100_000000u128),
+            ],
+        )
+        .unwrap();
+
+    for (offer, ask) in [(&assets[0], &assets[1]), (&assets[1], &assets[0])] {
+        for amount in 1..=40u128 {
+            let offer_asset = offer.with_balance(amount);
+            let simulated = helper.simulate_swap(&offer_asset, None);
+            let swapped = helper.swap(&owner, &offer_asset, Some(f64_to_dec(0.5)));
+            match simulated {
+                Ok(res) => {
+                    assert!(res.return_amount.u128() >= 10, "{amount}");
+                    swapped.unwrap();
+                }
+                Err(_) => assert_eq!(
+                    ContractError::SwapTooSmall {},
+                    swapped.unwrap_err().downcast().unwrap()
+                ),
+            }
+
+            let reversed = helper.simulate_reverse_swap(&ask.with_balance(amount), None);
+            if amount < 10 {
+                reversed.unwrap_err();
+            } else {
+                let offer_asset = offer.with_balance(reversed.unwrap().offer_amount);
+                let res = helper.simulate_swap(&offer_asset, None).unwrap();
+                assert!(res.return_amount.u128() >= amount, "{amount}");
+            }
+        }
+    }
+}
+
+#[test]
+fn swap_returning_nothing_is_too_small() {
+    let owner = Addr::unchecked("owner");
+    let test_coins = vec![TestCoin::native("uusd"), TestCoin::native("uluna")];
+    let params = ConcentratedPoolParams {
+        price_scale: f64_to_dec(100f64),
+        amp: f64_to_dec(10f64),
+        gamma: f64_to_dec(0.000145),
+        mid_fee: f64_to_dec(0.0026),
+        out_fee: f64_to_dec(0.0045),
+        fee_gamma: f64_to_dec(0.00023),
+        repeg_profit_threshold: f64_to_dec(0.000002),
+        min_price_scale_delta: f64_to_dec(0.000146),
+        ma_half_time: 600,
+        track_asset_balances: None,
+    };
+    let mut helper = Helper::new(&owner, test_coins.clone(), params).unwrap();
+    let assets = vec![
+        helper.assets[&test_coins[0]].with_balance(1000_000000u128),
+        helper.assets[&test_coins[1]].with_balance(10_000000u128),
+    ];
+    helper.provide_liquidity(&owner, &assets).unwrap();
+
+    let err = helper
+        .swap(
+            &owner,
+            &helper.assets[&test_coins[0]].with_balance(10u8),
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(ContractError::SwapTooSmall {}, err.downcast().unwrap());
+}
+
+#[test]
 fn check_small_trades() {
     let owner = Addr::unchecked("owner");
 
@@ -1516,11 +1605,15 @@ fn check_small_trades() {
         .unwrap_err();
     assert!(err.to_string().contains(&too_small), "{err}");
 
-    let offer_asset = helper.assets[&test_coins[1]].with_balance(10u8);
-    helper.simulate_swap(&offer_asset, None).unwrap();
-    helper
-        .swap_full_params(&owner, &offer_asset, None, Some(Decimal::MAX))
-        .unwrap();
+    // Trying to mess the last price with the lowest possible swap
+    for _ in 0..1000 {
+        helper.app.next_block(30);
+        let offer_asset = helper.assets[&test_coins[1]].with_balance(10u8);
+        helper.simulate_swap(&offer_asset, None).unwrap();
+        helper
+            .swap_full_params(&owner, &offer_asset, None, Some(Decimal::MAX))
+            .unwrap();
+    }
 
     // Check that after price scale adjustments (even they are small) internal value is still nearly balanced
     let config = helper.query_config().unwrap();
@@ -1606,6 +1699,16 @@ fn check_small_trades_18decimals() {
         .swap_full_params(&owner, &offer_asset, None, Some(Decimal::MAX))
         .unwrap_err();
     assert_eq!(ContractError::SwapTooSmall {}, err.downcast().unwrap());
+
+    // Trying to mess the last price with the lowest possible swap
+    for _ in 0..1000 {
+        helper.app.next_block(30);
+        let offer_asset = helper.assets[&test_coins[1]].with_balance(10_000_000_000_000u128);
+        helper.simulate_swap(&offer_asset, None).unwrap();
+        helper
+            .swap_full_params(&owner, &offer_asset, None, Some(Decimal::MAX))
+            .unwrap();
+    }
 
     // Check that after price scale adjustments (even they are small) internal value is still nearly balanced
     let config = helper.query_config().unwrap();
