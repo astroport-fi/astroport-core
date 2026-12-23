@@ -153,6 +153,11 @@ pub enum ExecuteMsg {
         /// The assets for which we deregister a pool
         asset_infos: Vec<AssetInfo>,
     },
+    /// Register adds a pair that was instantiated outside the factory. Only the owner can execute this.
+    Register {
+        /// The pair contract address
+        pair: String,
+    },
     /// ProposeNewOwner creates a proposal to change contract ownership.
     /// The validity period for the proposal is set in the `expires_in` variable.
     ProposeNewOwner {

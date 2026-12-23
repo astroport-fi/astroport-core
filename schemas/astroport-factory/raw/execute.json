@@ -189,6 +189,29 @@
       "additionalProperties": false
     },
     {
+      "description": "Register adds a pair that was instantiated outside the factory. Only the owner can execute this.",
+      "type": "object",
+      "required": [
+        "register"
+      ],
+      "properties": {
+        "register": {
+          "type": "object",
+          "required": [
+            "pair"
+          ],
+          "properties": {
+            "pair": {
+              "description": "The pair contract address",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    {
       "description": "ProposeNewOwner creates a proposal to change contract ownership. The validity period for the proposal is set in the `expires_in` variable.",
       "type": "object",
       "required": [
