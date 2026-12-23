@@ -6,7 +6,7 @@ use cw20::Cw20ExecuteMsg;
 use itertools::Itertools;
 
 use astroport::asset::{Asset, AssetInfo, Decimal256Ext, DecimalAsset};
-use astroport::cosmwasm_ext::AbsDiff;
+use astroport::cosmwasm_ext::{AbsDiff, DecimalToInteger, IntegerToDecimal};
 use astroport::querier::{query_factory_config, query_supply};
 use astroport_factory::state::pair_key;
 
@@ -551,6 +551,16 @@ pub fn reset_price_state(
     price_state.xcp_profit_base = Some(virtual_price);
 
     Ok(spot)
+}
+
+/// Converts to token units rounding up
+pub(crate) fn to_uint_ceil(amount: Decimal256, precision: u8) -> StdResult<Uint128> {
+    let floor: Uint128 = amount.to_uint(precision)?;
+    if floor.to_decimal256(precision)? < amount {
+        Ok(floor + Uint128::one())
+    } else {
+        Ok(floor)
+    }
 }
 
 #[cfg(test)]

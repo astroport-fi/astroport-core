@@ -1,5 +1,6 @@
 use crate::consts::MIN_AMP_CHANGING_TIME;
 use astroport::asset::MINIMUM_LIQUIDITY_AMOUNT;
+use astroport::pair::MIN_TRADE_SIZE;
 use cosmwasm_std::{ConversionOverflowError, Decimal, OverflowError, StdError};
 use thiserror::Error;
 
@@ -73,4 +74,10 @@ pub enum ContractError {
 
     #[error("Asset balances tracking is already enabled")]
     AssetBalancesTrackingIsAlreadyEnabled {},
+
+    #[error(
+        "Swap is too small: the offer and the return must each be at least {}",
+        MIN_TRADE_SIZE
+    )]
+    SwapTooSmall {},
 }

@@ -758,6 +758,9 @@ fn swap(
     pools[offer_ind].amount -= offer_asset_dec.amount;
 
     before_swap_check(&pools, offer_asset_dec.amount)?;
+    if offer_asset_dec.amount < MIN_TRADE_SIZE {
+        return Err(ContractError::SwapTooSmall {});
+    }
 
     let mut xs = pools.iter().map(|asset| asset.amount).collect_vec();
     let old_real_price = calc_last_prices(&xs, &config, &env)?;
@@ -788,6 +791,9 @@ fn swap(
     xs[ask_ind] -= swap_result.dy + swap_result.maker_fee;
 
     let return_amount = swap_result.dy.to_uint(ask_asset_prec)?;
+    if return_amount.to_decimal256(ask_asset_prec)? < MIN_TRADE_SIZE {
+        return Err(ContractError::SwapTooSmall {});
+    }
     let spread_amount = swap_result.spread_fee.to_uint(ask_asset_prec)?;
     assert_max_spread(
         belief_price,
@@ -800,24 +806,17 @@ fn swap(
     let total_share = query_supply(&deps.querier, &config.pair_info.liquidity_token)?
         .to_decimal256(LP_TOKEN_PRECISION)?;
 
-    // Skip very small trade sizes which could significantly mess up the price due to rounding errors,
-    // especially if token precisions are 18.
-    if (swap_result.dy + swap_result.maker_fee) >= MIN_TRADE_SIZE
-        && offer_asset_dec.amount >= MIN_TRADE_SIZE
-    {
-        let last_price = calc_spot_price(&xs, &config, &env)?;
+    let last_price = calc_spot_price(&xs, &config, &env)?;
 
-        // The baseline is taken only when the price update follows, which closes the window
-        config
-            .pool_state
-            .sync_profit_after_ramp(&env, total_share, &xs_before)?;
+    config
+        .pool_state
+        .sync_profit_after_ramp(&env, total_share, &xs_before)?;
 
-        // update_price() works only with internal representation
-        xs[1] *= config.pool_state.price_state.price_scale;
-        config
-            .pool_state
-            .update_price(&config.pool_params, &env, total_share, &xs, last_price)?;
-    }
+    // update_price() works only with internal representation
+    xs[1] *= config.pool_state.price_state.price_scale;
+    config
+        .pool_state
+        .update_price(&config.pool_params, &env, total_share, &xs, last_price)?;
 
     let receiver = to.unwrap_or_else(|| sender.clone());
 
@@ -935,7 +934,7 @@ pub fn migrate(deps: DepsMut, env: Env, msg: MigrateMsg) -> Result<Response, Con
     match contract_version.contract.as_ref() {
         "astroport-pair-concentrated" => match contract_version.version.as_ref() {
             "1.2.6" | "1.2.7" | "1.2.10" | "1.2.11" | "1.2.12" | "1.2.13" | "1.2.14" | "1.2.15"
-            | "1.2.16" | "1.2.17" | "1.2.18" => {}
+            | "1.2.16" | "1.2.17" | "1.2.18" | "1.2.19" => {}
             _ => return Err(ContractError::MigrationError {}),
         },
         _ => return Err(ContractError::MigrationError {}),
