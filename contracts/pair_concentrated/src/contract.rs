@@ -43,7 +43,6 @@ use astroport_pcl_common::utils::{
     check_asset_infos, check_cw20_in_pool, compute_swap, get_share_in_assets,
     mint_liquidity_token_message,
 };
-use astroport_pcl_common::{calc_d, get_xcp};
 
 use crate::error::ContractError;
 use crate::state::{withhold, BALANCES, CONFIG, EXIT_ONLY, OBSERVATIONS, OWNERSHIP_PROPOSAL};
@@ -575,7 +574,7 @@ fn withdraw_liquidity(
     assets: Vec<Asset>,
     min_assets_to_receive: Option<Vec<Asset>>,
 ) -> Result<Response, ContractError> {
-    let mut config = CONFIG.load(deps.storage)?;
+    let config = CONFIG.load(deps.storage)?;
 
     let Coin { amount, denom } = one_coin(&info)?;
 
@@ -602,23 +601,6 @@ fn withdraw_liquidity(
     } else {
         return Err(StdError::generic_err("Imbalanced withdraw is currently disabled").into());
     };
-
-    let mut xs = pools.iter().map(|a| a.amount).collect_vec();
-    xs[0] -= refund_assets[0].amount;
-    xs[1] -= refund_assets[1].amount;
-    xs[1] *= config.pool_state.price_state.price_scale;
-    let amp_gamma = config.pool_state.get_amp_gamma(&env);
-    let d = calc_d(&xs, &amp_gamma)?;
-    let price_state = &mut config.pool_state.price_state;
-    let xcp_profit_real = get_xcp(d, price_state.price_scale)
-        / (total_share - amount).to_decimal256(LP_TOKEN_PRECISION)?;
-    // xcp_profit follows xcp_profit_real as it does in update_price
-    if !price_state.xcp_profit_real.is_zero() {
-        price_state.xcp_profit =
-            price_state.xcp_profit * xcp_profit_real / price_state.xcp_profit_real;
-    }
-    price_state.xcp_profit_real = xcp_profit_real;
-    CONFIG.save(deps.storage, &config)?;
 
     let refund_assets = refund_assets
         .into_iter()
