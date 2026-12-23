@@ -631,3 +631,197 @@ fn tracker_config() {
     assert_eq!(tracker_config.token_factory_addr, "token_factory_addr");
     assert_eq!(tracker_config.code_id, 64);
 }
+
+#[test]
+fn test_register_pair() {
+    let mut app = mock_app();
+    let owner = Addr::unchecked("owner");
+    let mut helper = FactoryHelper::init(&mut app, &owner);
+
+    let token1 = instantiate_token(&mut app, helper.cw20_token_code_id, &owner, "tokenX", None);
+    let token2 = instantiate_token(&mut app, helper.cw20_token_code_id, &owner, "tokenY", None);
+    let asset_infos = vec![
+        AssetInfo::Token {
+            contract_addr: token1.clone(),
+        },
+        AssetInfo::Token {
+            contract_addr: token2.clone(),
+        },
+    ];
+
+    let other_factory = FactoryHelper::init(&mut app, &owner).factory;
+
+    let pair_code_id = app.store_code(Box::new(
+        ContractWrapper::new_with_empty(
+            astroport_pair::contract::execute,
+            astroport_pair::contract::instantiate,
+            astroport_pair::contract::query,
+        )
+        .with_reply_empty(astroport_pair::contract::reply),
+    ));
+    let mut instantiate_pair = |factory: &Addr, label: &str| {
+        app.instantiate_contract(
+            pair_code_id,
+            owner.clone(),
+            &astroport::pair::InstantiateMsg {
+                asset_infos: asset_infos.clone(),
+                token_code_id: helper.cw20_token_code_id,
+                factory_addr: factory.to_string(),
+                init_params: None,
+                pair_type: PairType::Xyk {},
+            },
+            &[],
+            label,
+            None,
+        )
+        .unwrap()
+    };
+    let pair = instantiate_pair(&helper.factory, "direct pair");
+    let second_pair = instantiate_pair(&helper.factory, "second direct pair");
+    let foreign_pair = instantiate_pair(&other_factory, "foreign pair");
+
+    let factory = helper.factory.clone();
+    let register = |app: &mut TestApp, sender: &str, pair: &Addr| {
+        app.execute_contract(
+            Addr::unchecked(sender),
+            factory.clone(),
+            &ExecuteMsg::Register {
+                pair: pair.to_string(),
+            },
+            &[],
+        )
+    };
+
+    let err = register(&mut app, "random", &pair).unwrap_err();
+    assert_eq!(ContractError::Unauthorized {}, err.downcast().unwrap());
+
+    let err = register(&mut app, "owner", &foreign_pair).unwrap_err();
+    assert_eq!(
+        ContractError::PairFactoryMismatch {},
+        err.downcast().unwrap()
+    );
+
+    // not a pair contract
+    register(&mut app, "owner", &token1).unwrap_err();
+
+    let res = register(&mut app, "owner", &pair).unwrap();
+    assert_eq!(res.events[1].attributes[1], attr("action", "register"));
+    assert_eq!(
+        res.events[1].attributes[2],
+        attr("pair_contract_addr", pair.as_str())
+    );
+
+    let res: PairInfo = app
+        .wrap()
+        .query_wasm_smart(
+            helper.factory.clone(),
+            &QueryMsg::Pair {
+                asset_infos: asset_infos.clone(),
+            },
+        )
+        .unwrap();
+    assert_eq!(res.contract_addr, pair);
+
+    let err = register(&mut app, "owner", &second_pair).unwrap_err();
+    assert_eq!(ContractError::PairWasRegistered {}, err.downcast().unwrap());
+
+    helper
+        .create_pair(&mut app, &owner, PairType::Xyk {}, [&token1, &token2], None)
+        .unwrap_err();
+
+    // once the registered pair is removed, another pair of the same assets takes its place
+    app.execute_contract(
+        owner.clone(),
+        helper.factory.clone(),
+        &ExecuteMsg::Deregister {
+            asset_infos: asset_infos.clone(),
+        },
+        &[],
+    )
+    .unwrap();
+    register(&mut app, "owner", &second_pair).unwrap();
+
+    let res: PairInfo = app
+        .wrap()
+        .query_wasm_smart(helper.factory.clone(), &QueryMsg::Pair { asset_infos })
+        .unwrap();
+    assert_eq!(res.contract_addr, second_pair);
+}
+
+#[test]
+fn test_register_pair_of_unknown_type() {
+    let mut app = mock_app();
+    let owner = Addr::unchecked("owner");
+    let helper = FactoryHelper::init(&mut app, &owner);
+
+    let token1 = instantiate_token(&mut app, helper.cw20_token_code_id, &owner, "tokenX", None);
+    let token2 = instantiate_token(&mut app, helper.cw20_token_code_id, &owner, "tokenY", None);
+
+    let factory_code_id = store_factory_code(&mut app);
+    let factory = app
+        .instantiate_contract(
+            factory_code_id,
+            owner.clone(),
+            &InstantiateMsg {
+                pair_configs: vec![],
+                token_code_id: helper.cw20_token_code_id,
+                fee_address: None,
+                generator_address: None,
+                owner: owner.to_string(),
+                whitelist_code_id: 0,
+                coin_registry_address: "coin_registry".to_string(),
+                tracker_config: None,
+            },
+            &[],
+            "factory without pair types",
+            None,
+        )
+        .unwrap();
+
+    let pair_code_id = app.store_code(Box::new(
+        ContractWrapper::new_with_empty(
+            astroport_pair::contract::execute,
+            astroport_pair::contract::instantiate,
+            astroport_pair::contract::query,
+        )
+        .with_reply_empty(astroport_pair::contract::reply),
+    ));
+    let pair = app
+        .instantiate_contract(
+            pair_code_id,
+            owner.clone(),
+            &astroport::pair::InstantiateMsg {
+                asset_infos: vec![
+                    AssetInfo::Token {
+                        contract_addr: token1,
+                    },
+                    AssetInfo::Token {
+                        contract_addr: token2,
+                    },
+                ],
+                token_code_id: helper.cw20_token_code_id,
+                factory_addr: factory.to_string(),
+                init_params: None,
+                pair_type: PairType::Xyk {},
+            },
+            &[],
+            "direct pair",
+            None,
+        )
+        .unwrap();
+
+    let err = app
+        .execute_contract(
+            owner,
+            factory,
+            &ExecuteMsg::Register {
+                pair: pair.to_string(),
+            },
+            &[],
+        )
+        .unwrap_err();
+    assert_eq!(
+        ContractError::PairConfigNotFound {},
+        err.downcast().unwrap()
+    );
+}
