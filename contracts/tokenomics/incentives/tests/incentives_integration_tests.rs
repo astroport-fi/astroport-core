@@ -3484,3 +3484,42 @@ fn test_oversized_rewards_do_not_lock_stakers() {
     helper.unstake(&user, &lp_token, staked - 1).unwrap();
     assert_eq!(helper.query_deposit(&lp_token, &user).unwrap(), 0);
 }
+
+#[test]
+fn test_reward_token_address_must_be_normalized() {
+    let astro = native_asset_info("astro".to_string());
+    let mut helper = Helper::new("owner", &astro, false).unwrap();
+    let incentivization_fee = helper.incentivization_fee.clone();
+
+    let asset_infos = [AssetInfo::native("foo"), AssetInfo::native("bar")];
+    let pair_info = helper.create_pair(&asset_infos).unwrap();
+    let lp_token = pair_info.liquidity_token.to_string();
+
+    let bank = TestAddr::new("bank");
+    let reward_cw20 = helper.init_cw20("reward", None);
+    helper.mint_coin(&bank, &incentivization_fee);
+
+    let uppercase = AssetInfo::Token {
+        contract_addr: Addr::unchecked(reward_cw20.as_str().to_uppercase()),
+    };
+    let err = helper
+        .app
+        .execute_contract(
+            bank.clone(),
+            helper.generator.clone(),
+            &ExecuteMsg::Incentivize {
+                lp_token: lp_token.clone(),
+                schedule: InputSchedule {
+                    reward: uppercase.with_balance(1000_000000u128),
+                    duration_periods: 1,
+                },
+            },
+            &[incentivization_fee.clone()],
+        )
+        .unwrap_err();
+    assert!(
+        err.root_cause().to_string().contains("address"),
+        "{}",
+        err.root_cause()
+    );
+}
