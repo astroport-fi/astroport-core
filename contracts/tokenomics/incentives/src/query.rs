@@ -218,7 +218,9 @@ pub fn query_pending_rewards(
         .group_by(|asset| asset.info.clone())
         .into_iter()
         .map(|(info, assets)| {
-            let amount: Uint128 = assets.into_iter().map(|asset| asset.amount).sum();
+            let amount = assets.into_iter().fold(Uint128::zero(), |acc, asset| {
+                acc.saturating_add(asset.amount)
+            });
             info.with_balance(amount)
         })
         .collect();

@@ -13,7 +13,7 @@ use astroport::incentives::{MAX_PAGE_LIMIT, MAX_REWARD_TOKENS};
 
 use crate::error::ContractError;
 use crate::traits::RewardInfoExt;
-use crate::utils::asset_info_key;
+use crate::utils::{asset_info_key, saturating_u128};
 
 /// General Incentives contract settings
 pub const CONFIG: Item<Config> = Item::new("config");
@@ -73,7 +73,7 @@ impl RewardInfoExt for RewardInfo {
             Some((_, user_reward_index)) => (self.index - *user_reward_index) * user_amount,
         };
 
-        Ok(u256_result.try_into()?)
+        Ok(saturating_u128(u256_result))
     }
 }
 
@@ -435,7 +435,7 @@ impl PoolInfo {
         // Take orphaned rewards as well
         remaining += reward_info.orphaned;
 
-        Ok(remaining.to_uint_floor().try_into()?)
+        Ok(saturating_u128(remaining.to_uint_floor()))
     }
 
     pub fn load(storage: &dyn Storage, lp_token: &AssetInfo) -> StdResult<Self> {
@@ -481,8 +481,9 @@ impl PoolInfo {
                     storage,
                     &asset_info_key(&reward),
                     |amount| {
-                        Ok(amount.unwrap_or_default()
-                            + Uint128::try_from(orphaned_amount.to_uint_floor())?)
+                        Ok(amount
+                            .unwrap_or_default()
+                            .saturating_add(saturating_u128(orphaned_amount.to_uint_floor())))
                     },
                 )?;
             }
@@ -694,7 +695,7 @@ impl UserInfo {
                             finished_index * lp_tokens_amount
                         };
 
-                        Ok(reward_info.with_balance(Uint128::try_from(amount)?))
+                        Ok(reward_info.with_balance(saturating_u128(amount)))
                     })
             })
             .collect()
