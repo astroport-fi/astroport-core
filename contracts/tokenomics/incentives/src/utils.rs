@@ -208,6 +208,7 @@ pub fn incentivize(
     lp_token: String,
     input: InputSchedule,
 ) -> Result<Response, ContractError> {
+    input.reward.info.check(deps.api)?;
     let schedule = IncentivesSchedule::from_input(env, &input)?;
 
     let mut response = response.add_attributes([
