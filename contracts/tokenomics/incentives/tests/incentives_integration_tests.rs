@@ -3347,3 +3347,140 @@ fn test_removal_then_claim_in_one_block_pays_once() {
         "{early_new} {late_new}"
     );
 }
+
+fn unbacked_token_execute(
+    _deps: cosmwasm_std::DepsMut,
+    _env: cosmwasm_std::Env,
+    _info: cosmwasm_std::MessageInfo,
+    _msg: cw20::Cw20ExecuteMsg,
+) -> cosmwasm_std::StdResult<cosmwasm_std::Response> {
+    Ok(Default::default())
+}
+
+fn unbacked_token_instantiate(
+    _deps: cosmwasm_std::DepsMut,
+    _env: cosmwasm_std::Env,
+    _info: cosmwasm_std::MessageInfo,
+    _msg: cosmwasm_std::Empty,
+) -> cosmwasm_std::StdResult<cosmwasm_std::Response> {
+    Ok(Default::default())
+}
+
+fn unbacked_token_query(
+    _deps: cosmwasm_std::Deps,
+    _env: cosmwasm_std::Env,
+    _msg: cosmwasm_std::Empty,
+) -> cosmwasm_std::StdResult<cosmwasm_std::Binary> {
+    Err(cosmwasm_std::StdError::generic_err("unsupported"))
+}
+
+#[test]
+fn test_oversized_rewards_do_not_lock_stakers() {
+    let astro = native_asset_info("astro".to_string());
+    let mut helper = Helper::new("owner", &astro, false).unwrap();
+    let owner = helper.owner.clone();
+    let incentivization_fee = helper.incentivization_fee.clone();
+
+    let asset_infos = [AssetInfo::native("foo"), AssetInfo::native("bar")];
+    let pair_info = helper.create_pair(&asset_infos).unwrap();
+    let lp_token = pair_info.liquidity_token.to_string();
+
+    let provide_assets = [
+        asset_infos[0].with_balance(100000u64),
+        asset_infos[1].with_balance(100000u64),
+    ];
+    helper
+        .provide_liquidity(&owner, &provide_assets, &pair_info.contract_addr, false)
+        .unwrap();
+
+    let user = TestAddr::new("user");
+    helper
+        .provide_liquidity(&user, &provide_assets, &pair_info.contract_addr, true)
+        .unwrap();
+    let staked = helper.query_deposit(&lp_token, &user).unwrap();
+
+    let other_reward = AssetInfo::native("reward").with_balance(1000_000000u128);
+    let bank = TestAddr::new("bank");
+    helper.mint_assets(&bank, &[other_reward.clone()]);
+    helper.mint_coin(&bank, &incentivization_fee);
+    let (schedule, _) = helper.create_schedule(&other_reward, 3).unwrap();
+    helper
+        .incentivize(&bank, &lp_token, schedule, &[incentivization_fee.clone()])
+        .unwrap();
+
+    let sender = TestAddr::new("sender");
+    let code_id = helper.app.store_code(Box::new(
+        astroport_test::cw_multi_test::ContractWrapper::new_with_empty(
+            unbacked_token_execute,
+            unbacked_token_instantiate,
+            unbacked_token_query,
+        ),
+    ));
+    let unbacked = helper
+        .app
+        .instantiate_contract(
+            code_id,
+            sender.clone(),
+            &cosmwasm_std::Empty {},
+            &[],
+            "unbacked",
+            None,
+        )
+        .unwrap();
+    let oversized = AssetInfo::cw20(unbacked.clone()).with_balance(u128::MAX);
+
+    let mut add_schedules = |helper: &mut Helper| {
+        helper.mint_coin(&sender, &incentivization_fee);
+        for i in 0..3 {
+            let schedule = InputSchedule {
+                reward: oversized.clone(),
+                duration_periods: 1,
+            };
+            let funds = if i == 0 {
+                vec![incentivization_fee.clone()]
+            } else {
+                vec![]
+            };
+            helper
+                .incentivize(&sender, &lp_token, schedule, &funds)
+                .unwrap();
+        }
+    };
+
+    add_schedules(&mut helper);
+    helper.next_block(10 * 86400);
+
+    let pending = helper.query_pending_rewards(&user, &lp_token);
+    assert!(pending.contains(&oversized));
+    helper.unstake(&user, &lp_token, 1u8).unwrap();
+
+    // The first set of schedules is finished and unclaimed while the second one is active
+    helper.next_block(10 * 86400);
+    add_schedules(&mut helper);
+    helper.next_block(6 * 86400);
+
+    let pending = helper.query_pending_rewards(&user, &lp_token);
+    assert!(pending.contains(&oversized));
+    let other_pending = pending
+        .iter()
+        .find(|asset| asset.info == other_reward.info)
+        .unwrap()
+        .amount;
+    assert!(!other_pending.is_zero());
+
+    helper
+        .remove_reward(&owner, &lp_token, unbacked.as_str(), true, &owner)
+        .unwrap();
+
+    helper.claim_rewards(&user, vec![lp_token.clone()]).unwrap();
+    let reward_balance = helper
+        .app
+        .wrap()
+        .query_balance(&user, "reward")
+        .unwrap()
+        .amount;
+    assert!(reward_balance >= other_pending);
+
+    helper.unstake(&user, &lp_token, staked - 1).unwrap();
+    assert_eq!(helper.query_deposit(&lp_token, &user).unwrap(), 0);
+}
