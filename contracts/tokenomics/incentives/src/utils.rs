@@ -1,6 +1,6 @@
 use cosmwasm_std::{
     attr, ensure, wasm_execute, Addr, BankMsg, Deps, DepsMut, Env, MessageInfo, Order, ReplyOn,
-    Response, StdError, StdResult, Storage, SubMsg, Uint128,
+    Response, StdError, StdResult, Storage, SubMsg, Uint128, Uint256,
 };
 use itertools::Itertools;
 
@@ -70,7 +70,9 @@ pub fn claim_rewards(
         .group_by(|asset| asset.info.clone())
         .into_iter()
         .map(|(info, assets)| {
-            let amount: Uint128 = assets.into_iter().map(|asset| asset.amount).sum();
+            let amount = assets.into_iter().fold(Uint128::zero(), |acc, asset| {
+                acc.saturating_add(asset.amount)
+            });
             info.with_balance(amount).into_submsg(
                 user,
                 Some((ReplyOn::Error, POST_TRANSFER_REPLY_ID)),
@@ -492,6 +494,10 @@ pub fn claim_orphaned_rewards(
     }
 
     Ok(Response::new().add_submessages(messages))
+}
+
+pub fn saturating_u128(value: Uint256) -> Uint128 {
+    value.try_into().unwrap_or(Uint128::MAX)
 }
 
 pub fn asset_info_key(asset_info: &AssetInfo) -> Vec<u8> {
